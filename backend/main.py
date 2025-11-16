@@ -1,0 +1,87 @@
+from fastapi import FastAPI, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
+import logging
+import os
+
+from backend.models import create_db_and_tables
+from backend.api import router
+from backend.ingest import WebSocketHandler
+from backend.config import settings
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+# Create FastAPI app
+app = FastAPI(
+    title="Family Emotion Interaction System",
+    description="MVP for real-time harmful language detection",
+    version="1.0.0",
+)
+
+# Configure CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # In production, specify exact origins
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Initialize WebSocket handler
+ws_handler = WebSocketHandler()
+
+
+@app.on_event("startup")
+async def startup_event():
+    """Initialize application on startup"""
+    logger.info("Starting application...")
+
+    # Create database tables
+    create_db_and_tables()
+    logger.info("Database initialized")
+
+    # Create audio storage directory
+    os.makedirs(settings.audio_storage_path, exist_ok=True)
+    logger.info(f"Audio storage path: {settings.audio_storage_path}")
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    """Cleanup on shutdown"""
+    logger.info("Shutting down application...")
+
+
+# Include API routes
+app.include_router(router, prefix="/api", tags=["api"])
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket):
+    """WebSocket endpoint for device connections"""
+    await ws_handler.handle_connection(websocket)
+
+
+@app.get("/")
+async def root():
+    """Root endpoint"""
+    return {
+        "message": "Family Emotion Interaction System API",
+        "version": "1.0.0",
+        "docs": "/docs",
+    }
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        "backend.main:app",
+        host=settings.ws_host,
+        port=settings.ws_port,
+        reload=True,
+        log_level="info",
+    )

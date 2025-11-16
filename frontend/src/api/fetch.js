@@ -1,0 +1,54 @@
+const API_BASE_URL = '/api';
+
+/**
+ * Fetch all sessions
+ * @returns {Promise<Array>} List of sessions
+ */
+export async function fetchSessions() {
+  const response = await fetch(`${API_BASE_URL}/sessions`);
+  if (!response.ok) {
+    throw new Error('Failed to fetch sessions');
+  }
+  return response.json();
+}
+
+/**
+ * Fetch session detail by ID
+ * @param {string} sessionId - Session ID
+ * @returns {Promise<Object>} Session detail with utterances
+ */
+export async function fetchSessionDetail(sessionId) {
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}`);
+  if (!response.ok) {
+    throw new Error('Failed to fetch session detail');
+  }
+  return response.json();
+}
+
+/**
+ * Format timestamp to HH:MM:SS
+ * @param {number} seconds - Seconds
+ * @returns {string} Formatted time
+ */
+export function formatTime(seconds) {
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+}
+
+/**
+ * Format datetime to readable string
+ * @param {string} datetime - ISO datetime string
+ * @returns {string} Formatted datetime
+ */
+export function formatDateTime(datetime) {
+  const date = new Date(datetime);
+  return date.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}

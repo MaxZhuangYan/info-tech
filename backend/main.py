@@ -1,5 +1,6 @@
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from contextlib import asynccontextmanager
 import logging
 import os
 
@@ -15,11 +16,33 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Application lifespan manager"""
+    # Startup
+    logger.info("Starting application...")
+
+    # Create database tables
+    create_db_and_tables()
+    logger.info("Database initialized")
+
+    # Create audio storage directory
+    os.makedirs(settings.audio_storage_path, exist_ok=True)
+    logger.info(f"Audio storage path: {settings.audio_storage_path}")
+
+    yield
+
+    # Shutdown
+    logger.info("Shutting down application...")
+
+
 # Create FastAPI app
 app = FastAPI(
     title="Family Emotion Interaction System",
     description="MVP for real-time harmful language detection",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 # Configure CORS
@@ -33,26 +56,6 @@ app.add_middleware(
 
 # Initialize WebSocket handler
 ws_handler = WebSocketHandler()
-
-
-@app.on_event("startup")
-async def startup_event():
-    """Initialize application on startup"""
-    logger.info("Starting application...")
-
-    # Create database tables
-    create_db_and_tables()
-    logger.info("Database initialized")
-
-    # Create audio storage directory
-    os.makedirs(settings.audio_storage_path, exist_ok=True)
-    logger.info(f"Audio storage path: {settings.audio_storage_path}")
-
-
-@app.on_event("shutdown")
-async def shutdown_event():
-    """Cleanup on shutdown"""
-    logger.info("Shutting down application...")
 
 
 # Include API routes

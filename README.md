@@ -460,6 +460,7 @@ server {
 - 检查 Conda 环境是否激活: `conda activate familymvp`
 - 检查依赖是否安装: `pip list`
 - 检查端口 8000 是否被占用: `netstat -ano | findstr :8000`
+- **遇到 `ModuleNotFoundError: No module named 'fastapi'` 错误**：说明安装依赖时使用的 pip 和 python 不是同一个解释器。解决方法：在项目根目录执行 `python -m pip install -r backend/requirements.txt`，注意使用实际运行后端的 python（例如 `C:\Espressif\tools\idf-python\3.11.2\python.exe`），确保依赖安装到同一个解释器，然后再执行 `python -m backend.main`
 
 ### 前端无法连接后端
 

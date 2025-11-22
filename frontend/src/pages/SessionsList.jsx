@@ -52,6 +52,15 @@ function SessionsList() {
         <p>家庭情绪交互系统 - 录音会话管理</p>
       </div>
 
+      <div className="action-buttons">
+        <button
+          className="upload-button-main"
+          onClick={() => navigate('/upload')}
+        >
+          📤 上传音频文件
+        </button>
+      </div>
+
       {sessions.length === 0 ? (
         <div className="empty">暂无会话记录</div>
       ) : (

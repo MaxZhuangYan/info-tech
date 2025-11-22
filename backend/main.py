@@ -7,6 +7,7 @@ import os
 from backend.models import create_db_and_tables
 from backend.api import router
 from backend.api.auth_routes import router as auth_router
+from backend.api.upload_routes import router as upload_router
 from backend.ingest import WebSocketHandler
 from backend.config import settings
 
@@ -62,6 +63,7 @@ ws_handler = WebSocketHandler()
 # Include API routes
 app.include_router(router, prefix="/api", tags=["api"])
 app.include_router(auth_router, prefix="/api/auth", tags=["auth"])
+app.include_router(upload_router, prefix="/api/audio", tags=["upload"])
 
 
 @app.websocket("/ws")

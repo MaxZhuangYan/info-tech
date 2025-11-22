@@ -8,3 +8,8 @@ httpx==0.25.1
 python-dotenv==1.0.0
 pydantic==2.5.0
 pydantic-settings==2.1.0
+tencentcloud-sdk-python==3.0.1090
+openai==1.12.0
+pyjwt==2.8.0
+passlib[bcrypt]==1.7.4
+python-multipart==0.0.9

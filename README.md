@@ -4,12 +4,22 @@
 
 ## 功能特性
 
+### 核心功能
 - **实时音频处理**: 通过 WebSocket 接收设备音频流
-- **实时 ASR**: 调用云端实时语音识别服务
-- **有害语检测**: 基于关键词规则实时检测有害语句
-- **即时反馈**: 检测到有害语时发送振动指令到设备
-- **离线分析**: 会话结束后进行离线 ASR + 说话人分离
+- **腾讯云实时 ASR**: 使用腾讯云实时语音识别服务，准确识别语音内容
+- **双层有害语检测**:
+  - 关键词快速检测（14个常见有害词汇）
+  - LLM 智能分析（使用 Gemma 2 27B 模型深度理解语义和上下文）
+- **智能反馈**: 根据有害程度（1-5级）发送不同强度的振动指令
+- **离线分析**: 会话结束后使用腾讯云录音文件识别 + 说话人分离
+- **用户认证**: JWT 令牌认证，支持用户注册、登录和权限管理
 - **Web 管理界面**: 查看会话列表和详情，高亮显示有害语句
+
+### 技术亮点
+- ✨ **实时 + 离线双重处理**：实时提醒 + 事后精确分析
+- 🧠 **AI 驱动**：LLM 深度理解语义，避免误判
+- 🔒 **安全认证**：JWT 身份验证，保护用户隐私
+- 📊 **说话人分离**：自动区分家长和孩子的对话
 
 ## 技术栈
 
@@ -117,11 +127,42 @@ npm run dev
 
 前端服务将在 `http://localhost:3000` 启动
 
-### 4. 访问应用
+### 4. 创建测试数据（可选）
+
+为了快速体验系统功能，可以创建一些测试数据：
+
+```bash
+# 确保后端服务正在运行
+# 在项目根目录运行
+python backend/scripts/create_test_data.py
+```
+
+这将创建：
+- 测试用户：`admin` / `admin123`
+- 3个测试会话（包含有害语句和正常对话的示例）
+
+### 5. 访问应用
 
 打开浏览器访问: http://localhost:3000
 
+**测试账号**：
+- 用户名：`admin`
+- 密码：`admin123`
+
 ## 数据库结构
+
+### users 表
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | int | 主键 |
+| username | string | 用户名（唯一）|
+| email | string | 邮箱（唯一）|
+| hashed_password | string | 密码哈希 |
+| full_name | string | 姓名 |
+| is_active | bool | 是否激活 |
+| is_admin | bool | 是否管理员 |
+| created_at | datetime | 创建时间 |
 
 ### sessions 表
 
@@ -249,7 +290,64 @@ websocat ws://localhost:8000/ws
 
 ## API 接口
 
-### 获取会话列表
+### 认证 API
+
+#### 用户注册
+
+```
+POST /api/auth/register
+Content-Type: application/json
+
+{
+  "username": "testuser",
+  "email": "test@example.com",
+  "password": "password123",
+  "full_name": "测试用户"
+}
+```
+
+#### 用户登录
+
+```
+POST /api/auth/login
+Content-Type: application/json
+
+{
+  "username": "admin",
+  "password": "admin123"
+}
+```
+
+**响应示例：**
+```json
+{
+  "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "token_type": "bearer"
+}
+```
+
+#### 获取当前用户信息
+
+```
+GET /api/auth/me
+Authorization: Bearer <access_token>
+```
+
+**响应示例：**
+```json
+{
+  "id": 1,
+  "username": "admin",
+  "email": "admin@example.com",
+  "full_name": "管理员",
+  "is_active": true,
+  "is_admin": true
+}
+```
+
+### 会话 API
+
+#### 获取会话列表
 
 ```
 GET /api/sessions

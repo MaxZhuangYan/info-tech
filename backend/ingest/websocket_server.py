@@ -3,7 +3,8 @@ import json
 import logging
 from backend.ingest.session_manager import SessionManager
 from backend.ingest.audio_writer import AudioWriter
-from backend.realtime.realtime_asr import RealtimeASR
+from backend.realtime.tencent_asr import TencentRealtimeASR
+from backend.realtime.llm_harmful_detector import LLMHarmfulDetector
 from backend.realtime.harmful_rules import is_harmful
 from backend.config import settings
 
@@ -28,17 +29,16 @@ class WebSocketHandler:
 
         # Initialize components
         audio_writer = AudioWriter(settings.audio_storage_path)
-        asr_client = RealtimeASR(
-            api_key=settings.realtime_asr_api_key,
-            endpoint=settings.realtime_asr_endpoint,
-        )
+        asr_client = TencentRealtimeASR()  # 使用腾讯云 ASR
+        llm_detector = LLMHarmfulDetector()  # LLM 有害语检测
 
         session_id = None
         device_id = None
         harmful_count = 0
 
         try:
-            await asr_client.connect()
+            # 先不连接 ASR，等收到 start_session 后再连接
+            pass
 
             while True:
                 # Receive data from device
@@ -53,6 +53,9 @@ class WebSocketHandler:
                         device_id = message.get("device_id")
                         session_id = self.session_manager.create_session(device_id)
                         await audio_writer.start_recording(session_id)
+
+                        # 连接腾讯云 ASR
+                        await asr_client.connect(voice_id=session_id)
 
                         # Send confirmation
                         await websocket.send_json({
@@ -100,18 +103,40 @@ class WebSocketHandler:
                     asr_result = await asr_client.get_text()
                     if asr_result:
                         text = asr_result.get("text", "")
-                        logger.info(f"ASR result: {text}")
+                        is_final = asr_result.get("is_final", False)
+                        logger.info(f"ASR result: {text} (final: {is_final})")
 
-                        # Check for harmful content
-                        if is_harmful(text):
-                            harmful_count += 1
+                        # 只对最终结果进行有害语检测（避免频繁调用 LLM）
+                        if is_final and text.strip():
+                            # 先用关键词快速检测
+                            keyword_harmful = is_harmful(text)
 
-                            # Send vibration command to device
-                            await websocket.send_json({
-                                "type": "vibrate",
-                                "pattern": 1
-                            })
-                            logger.warning(f"Harmful content detected: {text}")
+                            # 使用 LLM 进行更精确的检测
+                            llm_result = await llm_detector.detect(text)
+                            llm_harmful = llm_result.get("is_harmful", False)
+                            severity = llm_result.get("severity", 0)
+
+                            # 如果任一方法检测到有害语句，则触发警告
+                            if keyword_harmful or llm_harmful:
+                                harmful_count += 1
+
+                                # 根据严重程度决定振动模式
+                                # severity >= 4: 强烈振动，>= 3: 中等振动，< 3: 轻微振动
+                                vibration_pattern = min(severity, 5)
+
+                                # Send vibration command to device
+                                await websocket.send_json({
+                                    "type": "vibrate",
+                                    "pattern": vibration_pattern,
+                                    "text": text,
+                                    "severity": severity,
+                                    "category": llm_result.get("category", ""),
+                                    "explanation": llm_result.get("explanation", "")
+                                })
+                                logger.warning(
+                                    f"Harmful content detected: '{text}' "
+                                    f"(severity: {severity}, category: {llm_result.get('category')})"
+                                )
 
         except WebSocketDisconnect:
             logger.info("WebSocket disconnected")

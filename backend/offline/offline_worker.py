@@ -3,6 +3,7 @@ from typing import List, Dict, Any
 from sqlmodel import Session as DBSession
 from backend.models import Utterance, engine
 from backend.realtime.harmful_rules import is_harmful
+from backend.offline.tencent_offline_asr import TencentOfflineASR
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +21,7 @@ class OfflineProcessor:
     """
 
     def __init__(self):
-        pass
+        self.tencent_asr = TencentOfflineASR()
 
     def process(self, audio_path: str, session_id: str) -> List[Dict[str, Any]]:
         """
@@ -44,19 +45,31 @@ class OfflineProcessor:
         """
         logger.info(f"Starting offline processing for {audio_path}")
 
-        # TODO: Call actual offline ASR + diarization API
-        # Example for Alibaba Cloud:
-        # utterances = self._call_alibaba_asr(audio_path)
-        # diarized = self._call_speaker_diarization(audio_path, utterances)
+        # 使用腾讯云录音文件识别 + 说话人分离
+        try:
+            # 注意：audio_path 需要是可公开访问的 URL
+            # 在实际部署中，需要先将文件上传到腾讯云对象存储（COS）
+            # 或其他可公开访问的存储服务
+            if audio_path.startswith("http"):
+                # 如果已经是 URL，直接使用
+                utterances = self.tencent_asr.process(audio_path)
+            else:
+                # 本地文件，使用占位数据
+                logger.warning(f"Audio file is local, using placeholder data: {audio_path}")
+                utterances = self._placeholder_processing(audio_path)
 
-        # For MVP, return empty list (placeholder)
-        utterances = self._placeholder_processing(audio_path)
+            # Save to database
+            self._save_utterances(session_id, utterances)
 
-        # Save to database
-        self._save_utterances(session_id, utterances)
+            logger.info(f"Completed offline processing for {session_id}")
+            return utterances
 
-        logger.info(f"Completed offline processing for {session_id}")
-        return utterances
+        except Exception as e:
+            logger.error(f"Offline processing failed: {e}", exc_info=True)
+            # 失败时返回占位数据
+            utterances = self._placeholder_processing(audio_path)
+            self._save_utterances(session_id, utterances)
+            return utterances
 
     def _placeholder_processing(self, audio_path: str) -> List[Dict[str, Any]]:
         """

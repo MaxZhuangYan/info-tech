@@ -1,7 +1,6 @@
 """
 Tencent Cloud Offline ASR with Speaker Diarization
-腾讯云录音文件识别 + 说话人分离
-"""
+腾讯云录音文件识�?+ 说话人分�?"""
 
 import logging
 import time
@@ -20,11 +19,10 @@ logger = logging.getLogger(__name__)
 
 class TencentOfflineASR:
     """
-    腾讯云录音文件识别 + 说话人分离
-
+    腾讯云录音文件识�?+ 说话人分�?
     文档:
     - 录音文件识别: https://cloud.tencent.com/document/product/1093/37823
-    - 说话人分离: https://cloud.tencent.com/document/product/1093/52097
+    - 说话人分�? https://cloud.tencent.com/document/product/1093/52097
     """
 
     def __init__(self):
@@ -46,8 +44,7 @@ class TencentOfflineASR:
         创建录音文件识别任务
 
         Args:
-            audio_path: 音频文件路径（需要先上传到腾讯云对象存储）
-
+            audio_path: 音频文件路径（需要先上传到腾讯云对象存储�?
         Returns:
             task_id: 任务 ID
         """
@@ -55,15 +52,12 @@ class TencentOfflineASR:
             req = models.CreateRecTaskRequest()
             params = {
                 "EngineModelType": "16k_zh",  # 16k中文通用模型
-                "ChannelNum": 1,  # 单声道
-                "ResTextFormat": 0,  # 识别结果文本编码方式（0: UTF-8）
-                "SourceType": 0,  # 音频来源（0: 音频 URL）
-                "Url": audio_path,  # 需要是可访问的 URL
+                "ChannelNum": 1,  # 单声�?                "ResTextFormat": 0,  # 识别结果文本编码方式�?: 详细结果，包含词级别时间戳）
+                "SourceType": 0,  # 音频来源�?: 音频 URL�?                "Url": audio_path,  # 需要是可访问的 URL
                 "SpeakerDiarization": 1,  # 开启说话人分离
-                "SpeakerNumber": 0,  # 说话人数量（0: 自动判断，最多9个）
-                "FilterDirty": 0,  # 不过滤脏词
-                "FilterModal": 0,  # 不过滤语气词
-                "ConvertNumMode": 1,  # 将数字转为阿拉伯数字
+                "SpeakerNumber": 0,  # 说话人数量（0: 自动检测）
+                "FilterDirty": 0,  # 不过滤脏�?                "FilterModal": 0,  # 不过滤语气词（保�?�?�?�?等）
+                "FilterPunc": 0,  # 不过滤标�?                "ConvertNumMode": 1,  # 将数字转为阿拉伯数字
             }
             req.from_json_string(json.dumps(params))
 
@@ -135,10 +129,8 @@ class TencentOfflineASR:
                 logger.error(f"ASR task {task_id} timed out")
                 raise Exception("ASR task timed out")
             else:
-                # 进行中
-                logger.info(f"ASR task {task_id} in progress... status={status}")
-                time.sleep(5)  # 每5秒查询一次
-
+                # 进行�?                logger.info(f"ASR task {task_id} in progress... status={status}")
+                time.sleep(5)  # �?秒查询一�?
     def parse_result(self, result: Dict[str, Any]) -> List[Dict[str, Any]]:
         """
         解析识别结果
@@ -147,7 +139,7 @@ class TencentOfflineASR:
             result: 原始识别结果
 
         Returns:
-            标准格式的 utterance 列表
+            标准格式�?utterance 列表
         """
         utterances = []
 
@@ -160,7 +152,7 @@ class TencentOfflineASR:
         result_detail_raw = result.get('ResultDetail')
 
         if result_detail_raw is None:
-            # ResultDetail 为空时,解析 Result 字段
+            # ResultDetail 为空�?解析 Result 字段
             # 格式: [起始:结束,说话人ID] 文本
             logger.info("Parsing Result field (ResultDetail is None)")
 
@@ -175,7 +167,7 @@ class TencentOfflineASR:
                 speaker_id = int(match[2])
                 text = match[3].strip()
 
-                # 说话人标签: 0 -> A, 1 -> B
+                # 说话人标�? 0 -> A, 1 -> B
                 speaker = chr(65 + speaker_id)
 
                 utterances.append({
@@ -189,23 +181,25 @@ class TencentOfflineASR:
             logger.info(f"Parsed {len(utterances)} utterances from Result field")
             return utterances
 
-        # 有 ResultDetail 时使用原来的解析逻辑
-        result_detail = json.loads(result_detail_raw)
+        # �?ResultDetail 时使用详细解析逻辑
+        # ResultDetail 可能�?JSON 字符串或已经�?list
+        if isinstance(result_detail_raw, str):
+            result_detail = json.loads(result_detail_raw)
+        else:
+            result_detail = result_detail_raw
 
         for segment in result_detail:
-            # 获取说话人标签
-            speaker_tag = segment.get('SpeakerTag', 0)
-            speaker = chr(65 + speaker_tag)  # 0 -> A, 1 -> B, etc.
+            # 获取说话人标�?(使用 SpeakerId 字段)
+            speaker_id = segment.get('SpeakerId', segment.get('SpeakerTag', 0))
+            speaker = chr(65 + speaker_id)  # 0 -> A, 1 -> B, etc.
 
             # 获取文本
             text = segment.get('FinalSentence', '')
 
-            # 获取时间戳（毫秒）
-            start_time = segment.get('StartTime', 0) / 1000  # 转为秒
-            end_time = segment.get('EndTime', 0) / 1000
+            # 获取时间戳（毫秒转秒�?            start_time = segment.get('StartMs', segment.get('StartTime', 0)) / 1000
+            end_time = segment.get('EndMs', segment.get('EndTime', 0)) / 1000
 
-            # 检测是否有害
-            harmful = is_harmful(text)
+            # 检测是否有�?            harmful = is_harmful(text)
 
             utterances.append({
                 "start": start_time,
@@ -223,8 +217,7 @@ class TencentOfflineASR:
         处理音频文件（完整流程）
 
         Args:
-            audio_url: 音频文件 URL（需要可公开访问）
-
+            audio_url: 音频文件 URL（需要可公开访问�?
         Returns:
             utterance 列表
         """

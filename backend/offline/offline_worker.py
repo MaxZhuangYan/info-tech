@@ -1,9 +1,10 @@
 import logging
 from typing import List, Dict, Any
 from sqlmodel import Session as DBSession
-from backend.models import Utterance, engine
-from backend.realtime.harmful_rules import is_harmful
-from backend.offline.tencent_offline_asr import TencentOfflineASR
+from models import Utterance, engine
+from realtime.harmful_rules import is_harmful
+from offline.tencent_offline_asr import TencentOfflineASR
+from config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -54,9 +55,33 @@ class OfflineProcessor:
                 # 如果已经是 URL，直接使用
                 utterances = self.tencent_asr.process(audio_path)
             else:
-                # 本地文件，使用占位数据
-                logger.warning(f"Audio file is local, using placeholder data: {audio_path}")
-                utterances = self._placeholder_processing(audio_path)
+                # 本地文件，尝试上传到 COS 后处理
+                logger.info(f"Local audio file detected, attempting COS upload: {audio_path}")
+
+                # 检查是否配置了 COS
+                cos_enabled = hasattr(settings, 'tencent_cos_bucket') and settings.tencent_cos_bucket
+
+                if cos_enabled:
+                    # 上传到 COS 并获取 URL
+                    try:
+                        from offline.cos_uploader import COSUploader
+                        uploader = COSUploader()
+                        # 使用配置中的预签名URL设置
+                        use_presigned = getattr(settings, 'tencent_cos_use_presigned_url', True)
+                        audio_url = uploader.upload_file(audio_path, use_presigned_url=use_presigned)
+                        logger.info(f"Uploaded to COS: {audio_url}")
+
+                        # 使用 URL 进行 ASR 识别
+                        utterances = self.tencent_asr.process(audio_url)
+                    except Exception as e:
+                        logger.error(f"COS upload failed: {e}", exc_info=True)
+                        logger.warning("Falling back to placeholder data")
+                        utterances = self._placeholder_processing(audio_path)
+                else:
+                    # COS 未配置，使用占位数据
+                    logger.warning(f"COS not configured, using placeholder data: {audio_path}")
+                    logger.info("To enable real ASR processing, configure COS settings in backend/config/settings.py")
+                    utterances = self._placeholder_processing(audio_path)
 
             # Save to database
             self._save_utterances(session_id, utterances)

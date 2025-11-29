@@ -12,8 +12,8 @@ from tencentcloud.common.profile.client_profile import ClientProfile
 from tencentcloud.common.profile.http_profile import HttpProfile
 from tencentcloud.asr.v20190614 import asr_client, models
 
-from backend.config import settings
-from backend.realtime.harmful_rules import is_harmful
+from config import settings
+from realtime.harmful_rules import is_harmful
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +157,40 @@ class TencentOfflineASR:
             return utterances
 
         # 解析结果详情
-        result_detail = json.loads(result.get('ResultDetail', '[]'))
+        result_detail_raw = result.get('ResultDetail')
+
+        if result_detail_raw is None:
+            # ResultDetail 为空时,解析 Result 字段
+            # 格式: [起始:结束,说话人ID] 文本
+            logger.info("Parsing Result field (ResultDetail is None)")
+
+            import re
+            # 匹配格式: [0:0.820,0:3.290,0]  文本内容
+            pattern = r'\[0:([\d.]+),0:([\d.]+),(\d+)\]\s+(.+?)(?=\n\[|$)'
+            matches = re.findall(pattern, result_text, re.DOTALL)
+
+            for match in matches:
+                start_time = float(match[0])
+                end_time = float(match[1])
+                speaker_id = int(match[2])
+                text = match[3].strip()
+
+                # 说话人标签: 0 -> A, 1 -> B
+                speaker = chr(65 + speaker_id)
+
+                utterances.append({
+                    "start": start_time,
+                    "end": end_time,
+                    "speaker": speaker,
+                    "text": text,
+                    "harmful_flag": is_harmful(text)
+                })
+
+            logger.info(f"Parsed {len(utterances)} utterances from Result field")
+            return utterances
+
+        # 有 ResultDetail 时使用原来的解析逻辑
+        result_detail = json.loads(result_detail_raw)
 
         for segment in result_detail:
             # 获取说话人标签

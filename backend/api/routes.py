@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session as DBSession, select
 from typing import List
-from backend.models import Session, Utterance, get_session
+from models import Session, Utterance, get_session
 from pydantic import BaseModel
 from datetime import datetime
 

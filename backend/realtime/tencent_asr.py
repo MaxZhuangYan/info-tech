@@ -13,7 +13,7 @@ from typing import Optional, Dict, Any
 import websockets
 import logging
 
-from backend.config import settings
+from config import settings
 
 logger = logging.getLogger(__name__)
 

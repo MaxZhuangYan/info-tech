@@ -4,12 +4,12 @@ from contextlib import asynccontextmanager
 import logging
 import os
 
-from backend.models import create_db_and_tables
-from backend.api import router
-from backend.api.auth_routes import router as auth_router
-from backend.api.upload_routes import router as upload_router
-from backend.ingest import WebSocketHandler
-from backend.config import settings
+from models import create_db_and_tables
+from api import router
+from api.auth_routes import router as auth_router
+from api.upload_routes import router as upload_router
+from ingest import WebSocketHandler
+from config import settings
 
 # Configure logging
 logging.basicConfig(
@@ -86,7 +86,7 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(
-        "backend.main:app",
+        "main:app",
         host=settings.ws_host,
         port=settings.ws_port,
         reload=True,

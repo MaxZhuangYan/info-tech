@@ -9,15 +9,15 @@ from fastapi.security import HTTPBearer
 from sqlmodel import Session as DBSession, select
 from pydantic import BaseModel, EmailStr
 
-from backend.models import get_session
-from backend.models.user_model import User
-from backend.api.auth import (
+from models import get_session
+from models.user_model import User
+from api.auth import (
     verify_password,
     get_password_hash,
     create_access_token,
     get_current_active_user
 )
-from backend.config import settings
+from config import settings
 
 router = APIRouter()
 security = HTTPBearer()

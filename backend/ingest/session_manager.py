@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Dict, Optional
 from sqlmodel import Session as DBSession, select
-from backend.models import Session, engine
+from models import Session, engine
 import logging
 
 logger = logging.getLogger(__name__)

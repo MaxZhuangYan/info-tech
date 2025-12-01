@@ -1,12 +1,12 @@
 from fastapi import WebSocket, WebSocketDisconnect
 import json
 import logging
-from backend.ingest.session_manager import SessionManager
-from backend.ingest.audio_writer import AudioWriter
-from backend.realtime.tencent_asr import TencentRealtimeASR
-from backend.realtime.llm_harmful_detector import LLMHarmfulDetector
-from backend.realtime.harmful_rules import is_harmful
-from backend.config import settings
+from ingest.session_manager import SessionManager
+from ingest.audio_writer import AudioWriter
+from realtime.tencent_asr import TencentRealtimeASR
+from realtime.llm_harmful_detector import LLMHarmfulDetector
+from realtime.harmful_rules import is_harmful
+from config import settings
 
 logger = logging.getLogger(__name__)
 

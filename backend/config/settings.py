@@ -20,6 +20,14 @@ class Settings(BaseSettings):
     tencent_secret_key: str = "REDACTED_TENCENT_SECRET_KEY"
     tencent_asr_region: str = "ap-guangzhou"
 
+    # Tencent Cloud COS (对象存储)
+    # 配置后即可自动上传音频文件到 COS，实现真实的 ASR 处理
+    # 留空则使用占位数据
+    tencent_cos_region: Optional[str] = "ap-guangzhou"
+    tencent_cos_bucket: Optional[str] = "info-tech-test-1314143047"
+    # 是否使用预签名 URL（True=私有读私有写，False=公有读私有写）
+    tencent_cos_use_presigned_url: bool = True
+
     # OpenRouter (LLM for harmful content analysis)
     openrouter_api_key: str = "REDACTED_OPENROUTER_KEY"
     openrouter_model: str = "google/gemma-2-27b-it"

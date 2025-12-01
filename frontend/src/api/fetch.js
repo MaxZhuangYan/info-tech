@@ -1,11 +1,25 @@
 const API_BASE_URL = '/api';
 
 /**
+ * Get authorization headers with token
+ * @returns {Object} Headers object with authorization
+ */
+function getAuthHeaders() {
+  const token = localStorage.getItem('access_token');
+  return {
+    'Content-Type': 'application/json',
+    ...(token && { 'Authorization': `Bearer ${token}` })
+  };
+}
+
+/**
  * Fetch all sessions
  * @returns {Promise<Array>} List of sessions
  */
 export async function fetchSessions() {
-  const response = await fetch(`${API_BASE_URL}/sessions`);
+  const response = await fetch(`${API_BASE_URL}/sessions`, {
+    headers: getAuthHeaders()
+  });
   if (!response.ok) {
     throw new Error('Failed to fetch sessions');
   }
@@ -18,7 +32,9 @@ export async function fetchSessions() {
  * @returns {Promise<Object>} Session detail with utterances
  */
 export async function fetchSessionDetail(sessionId) {
-  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}`);
+  const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}`, {
+    headers: getAuthHeaders()
+  });
   if (!response.ok) {
     throw new Error('Failed to fetch session detail');
   }

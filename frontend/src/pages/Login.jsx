@@ -1,0 +1,115 @@
+import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+
+function Login() {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const navigate = useNavigate();
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+
+    try {
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ username, password }),
+      });
+
+      if (!response.ok) {
+        throw new Error('登录失败，请检查用户名和密码');
+      }
+
+      const data = await response.json();
+
+      // Save token to localStorage
+      localStorage.setItem('access_token', data.access_token);
+
+      // Redirect to sessions list
+      navigate('/sessions');
+    } catch (err) {
+      setError(err.message || '登录失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleQuickLogin = () => {
+    setUsername('admin');
+    setPassword('admin123');
+  };
+
+  return (
+    <div className="login-container">
+      <div className="login-box">
+        <h1>家庭情绪交互系统</h1>
+        <p className="login-subtitle">Family Emotion Interaction System</p>
+
+        <form onSubmit={handleSubmit} className="login-form">
+          <div className="form-group">
+            <label htmlFor="username">用户名</label>
+            <input
+              type="text"
+              id="username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="请输入用户名"
+              required
+              autoFocus
+            />
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="password">密码</label>
+            <input
+              type="password"
+              id="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="请输入密码"
+              required
+            />
+          </div>
+
+          {error && (
+            <div className="error-message">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            className="login-button"
+            disabled={loading}
+          >
+            {loading ? '登录中...' : '登录'}
+          </button>
+
+          <div className="quick-login">
+            <button
+              type="button"
+              onClick={handleQuickLogin}
+              className="quick-login-button"
+            >
+              使用测试账号登录
+            </button>
+          </div>
+
+          <div className="login-tips">
+            <p>💡 测试账号</p>
+            <p>用户名: <code>admin</code></p>
+            <p>密码: <code>admin123</code></p>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export default Login;

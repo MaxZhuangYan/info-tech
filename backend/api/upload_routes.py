@@ -13,11 +13,11 @@ from sqlmodel import Session as DBSession
 import asyncio
 import logging
 
-from backend.models import get_session, Session as SessionModel
-from backend.config import settings
-from backend.offline.offline_worker import OfflineProcessor
-from backend.api.auth import get_current_active_user
-from backend.models.user_model import User
+from models import get_session, Session as SessionModel
+from config import settings
+from offline.offline_worker import OfflineProcessor
+from api.auth import get_current_active_user
+from models.user_model import User
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -53,11 +53,14 @@ async def upload_audio(
             "filename": "xxx.wav"
         }
     """
-    # Validate file type
-    if not file.content_type.startswith('audio/'):
+    # Validate file type - check extension as fallback
+    valid_extensions = ['.wav', '.mp3', '.m4a', '.flac', '.ogg', '.aac', '.wma']
+    file_ext = os.path.splitext(file.filename)[1].lower()
+
+    if not (file.content_type and file.content_type.startswith('audio/')) and file_ext not in valid_extensions:
         raise HTTPException(
             status_code=400,
-            detail="Invalid file type. Please upload an audio file."
+            detail="Invalid file type. Please upload an audio file (WAV, MP3, M4A, etc.)"
         )
 
     # Create session

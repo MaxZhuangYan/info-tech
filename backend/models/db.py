@@ -1,6 +1,6 @@
 from sqlmodel import SQLModel, create_engine, Session as DBSession
 from sqlalchemy.pool import StaticPool
-from backend.config import settings
+from config import settings
 
 # Create engine with connection pooling
 engine = create_engine(

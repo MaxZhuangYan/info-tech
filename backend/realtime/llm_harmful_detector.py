@@ -6,7 +6,7 @@ LLM-based Harmful Language Detection
 import httpx
 import logging
 from typing import Dict, Any
-from backend.config import settings
+from config import settings
 
 logger = logging.getLogger(__name__)
 

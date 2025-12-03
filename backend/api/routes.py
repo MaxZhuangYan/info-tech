@@ -8,6 +8,12 @@ from datetime import datetime
 router = APIRouter()
 
 
+@router.get("/health")
+async def health_check():
+    """Health check endpoint for Docker"""
+    return {"status": "healthy", "service": "family-backend"}
+
+
 # Response models
 class SessionResponse(BaseModel):
     session_id: str

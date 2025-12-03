@@ -1,0 +1,53 @@
+# Caddy configuration for Family Emotion System
+# Auto HTTPS with Let's Encrypt
+
+{
+    # Global options
+    auto_https on
+    email admin@example.com  # Change this to your email
+}
+
+# Main server block - Use IP for now, replace with domain later
+47.236.106.225 {
+    # Reverse proxy to backend API
+    handle /api/* {
+        reverse_proxy backend:8000 {
+            header_up Host {host}
+            header_up X-Real-IP {remote}
+            header_up X-Forwarded-For {remote}
+            header_up X-Forwarded-Proto {scheme}
+        }
+    }
+
+    # WebSocket support for real-time ASR
+    handle /ws/* {
+        reverse_proxy backend:8000 {
+            header_up Upgrade {http.request.header.Upgrade}
+            header_up Connection {http.request.header.Connection}
+        }
+    }
+
+    # Serve frontend static files
+    handle /* {
+        reverse_proxy frontend:80
+    }
+
+    # Enable CORS
+    header Access-Control-Allow-Origin *
+    header Access-Control-Allow-Methods "GET, POST, PUT, DELETE, OPTIONS"
+    header Access-Control-Allow-Headers "Content-Type, Authorization"
+
+    # Enable compression
+    encode gzip zstd
+
+    # Logging
+    log {
+        output file /data/access.log
+        format json
+    }
+}
+
+# Redirect www to non-www (optional, for when you add a domain)
+# www.yourdomain.com {
+#     redir https://yourdomain.com{uri} permanent
+# }

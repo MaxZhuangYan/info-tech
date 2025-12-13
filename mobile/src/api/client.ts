@@ -1,7 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 import { LoginResponse, SessionDetailResponse, SessionResponse, UploadResponse, UploadStatus } from '../types';
 
-const API_BASE = process.env.EXPO_PUBLIC_API_BASE_URL ?? 'http://localhost:8000';
+const API_BASE = process.env.EXPO_PUBLIC_API_BASE_URL ?? 'http://47.236.106.225:9000';
 const TOKEN_KEY = 'auth_token';
 
 export const tokenStorage = {

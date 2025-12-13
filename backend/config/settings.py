@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     tencent_cos_bucket: Optional[str] = "info-tech-test-1314143047"
     # 是否使用预签名 URL（True=私有读私有写，False=公有读私有写）
     tencent_cos_use_presigned_url: bool = True
+    cos_presign_asr_expire_seconds: int = 86400   # ASR 预签名有效期（秒）
+    cos_presign_play_expire_seconds: int = 3600   # 播放预签名有效期（秒）
 
     # OpenRouter (LLM for harmful content analysis)
     openrouter_api_key: str = "REDACTED_OPENROUTER_KEY"

@@ -1,10 +1,12 @@
 import logging
 from typing import List, Dict, Any
 from sqlmodel import Session as DBSession
-from models import Utterance, engine
+from models import Utterance, Session, engine
 from realtime.harmful_rules import is_harmful
 from offline.tencent_offline_asr import TencentOfflineASR
+from offline.cos_uploader import COSUploader
 from config import settings
+import os
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +25,7 @@ class OfflineProcessor:
 
     def __init__(self):
         self.tencent_asr = TencentOfflineASR()
+        self.cos_uploader = COSUploader() if settings.tencent_cos_bucket else None
 
     def process(self, audio_path: str, session_id: str) -> List[Dict[str, Any]]:
         """
@@ -48,43 +51,37 @@ class OfflineProcessor:
 
         # 使用腾讯云录音文件识别 + 说话人分离
         try:
-            # 注意：audio_path 需要是可公开访问的 URL
-            # 在实际部署中，需要先将文件上传到腾讯云对象存储（COS）
-            # 或其他可公开访问的存储服务
+            cos_key = None
             if audio_path.startswith("http"):
-                # 如果已经是 URL，直接使用
+                # 已是 URL，直接识别
                 utterances = self.tencent_asr.process(audio_path)
             else:
-                # 本地文件，尝试上传到 COS 后处理
                 logger.info(f"Local audio file detected, attempting COS upload: {audio_path}")
-
-                # 检查是否配置了 COS
-                cos_enabled = hasattr(settings, 'tencent_cos_bucket') and settings.tencent_cos_bucket
-
-                if cos_enabled:
-                    # 上传到 COS 并获取 URL
+                if self.cos_uploader:
                     try:
-                        from offline.cos_uploader import COSUploader
-                        uploader = COSUploader()
-                        # 使用配置中的预签名URL设置
+                        # 生成可追踪 cos_key
+                        base_name = os.path.basename(audio_path)
+                        cos_key = f"audio/uploads/{session_id}/{base_name}"
                         use_presigned = getattr(settings, 'tencent_cos_use_presigned_url', True)
-                        audio_url = uploader.upload_file(audio_path, use_presigned_url=use_presigned)
-                        logger.info(f"Uploaded to COS: {audio_url}")
-
-                        # 使用 URL 进行 ASR 识别
+                        asr_expire = getattr(settings, 'cos_presign_asr_expire_seconds', 86400)
+                        cos_key, audio_url = self.cos_uploader.upload_file(
+                            audio_path,
+                            cos_key=cos_key,
+                            use_presigned_url=use_presigned,
+                            expire_seconds=asr_expire,
+                        )
+                        logger.info(f"COS upload success: key={cos_key}, asr_url ttl={asr_expire}s")
                         utterances = self.tencent_asr.process(audio_url)
                     except Exception as e:
-                        logger.error(f"COS upload failed: {e}", exc_info=True)
+                        logger.error(f"COS upload/ASR failed: {e}", exc_info=True)
                         logger.warning("Falling back to placeholder data")
                         utterances = self._placeholder_processing(audio_path)
                 else:
-                    # COS 未配置，使用占位数据
-                    logger.warning(f"COS not configured, using placeholder data: {audio_path}")
-                    logger.info("To enable real ASR processing, configure COS settings in backend/config/settings.py")
+                    logger.warning("COS not configured, using placeholder data.")
                     utterances = self._placeholder_processing(audio_path)
 
             # Save to database
-            self._save_utterances(session_id, utterances)
+            self._save_utterances(session_id, utterances, cos_key=cos_key)
 
             logger.info(f"Completed offline processing for {session_id}")
             return utterances
@@ -154,13 +151,14 @@ class OfflineProcessor:
         # - Self-hosted pyannote.audio
         pass
 
-    def _save_utterances(self, session_id: str, utterances: List[Dict[str, Any]]):
+    def _save_utterances(self, session_id: str, utterances: List[Dict[str, Any]], cos_key: str = None):
         """
         Save utterances to database
 
         Args:
             session_id: Session identifier
             utterances: List of utterance dictionaries
+            cos_key: COS object key for the audio (optional)
         """
         with DBSession(engine) as db:
             for utt_data in utterances:
@@ -177,6 +175,13 @@ class OfflineProcessor:
                 )
 
                 db.add(utterance)
+
+            # Update session cos_key if provided
+            if cos_key:
+                session = db.get(Session, session_id)
+                if session:
+                    session.cos_key = cos_key
+                    db.add(session)
 
             db.commit()
 

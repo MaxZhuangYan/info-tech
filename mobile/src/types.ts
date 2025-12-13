@@ -4,6 +4,7 @@ export type SessionResponse = {
   start_time: string;
   end_time: string | null;
   audio_path: string | null;
+  audio_url?: string | null;
   harmful_count: number;
   duration_seconds: number | null;
 };

@@ -36,7 +36,7 @@ class COSUploader:
         self.client = CosS3Client(config)
         self.bucket = settings.tencent_cos_bucket
 
-    def upload_file(self, local_path: str, cos_key: str = None, use_presigned_url: bool = True) -> str:
+    def upload_file(self, local_path: str, cos_key: str = None, use_presigned_url: bool = True, expire_seconds: int = 86400) -> tuple[str, str]:
         """
         上传文件到 COS
 
@@ -44,9 +44,10 @@ class COSUploader:
             local_path: 本地文件路径
             cos_key: COS 对象键（路径），如果不指定则使用文件名
             use_presigned_url: 是否使用预签名 URL（用于私有读权限的存储桶）
+            expire_seconds: 预签名 URL 有效期（秒）
 
         Returns:
-            公网可访问的 URL（如果使用预签名，则为临时授权 URL）
+            (cos_key, URL) 公网可访问的 URL（如果使用预签名，则为临时授权 URL）
         """
         if cos_key is None:
             cos_key = f"audio/{os.path.basename(local_path)}"
@@ -65,23 +66,25 @@ class COSUploader:
 
             # 如果使用预签名 URL（适用于私有读权限）
             if use_presigned_url:
-                # 生成预签名 URL，有效期 24 小时
-                url = self.client.get_presigned_download_url(
-                    Bucket=self.bucket,
-                    Key=cos_key,
-                    Expired=86400  # 24小时，单位：秒
-                )
-                logger.info(f"Upload successful with presigned URL (valid for 24h)")
+                url = self.generate_presigned_url(cos_key, expire_seconds)
+                logger.info(f"Upload successful with presigned URL (valid for {expire_seconds}s)")
             else:
-                # 构建公网 URL（仅适用于公有读权限）
                 url = f"https://{self.bucket}.cos.{settings.tencent_cos_region}.myqcloud.com/{cos_key}"
                 logger.info(f"Upload successful: {url}")
 
-            return url
+            return cos_key, url
 
         except Exception as e:
             logger.error(f"Failed to upload to COS: {e}", exc_info=True)
             raise
+
+    def generate_presigned_url(self, cos_key: str, expire_seconds: int) -> str:
+        """生成下载预签名 URL"""
+        return self.client.get_presigned_download_url(
+            Bucket=self.bucket,
+            Key=cos_key,
+            Expired=expire_seconds
+        )
 
     def delete_file(self, cos_key: str):
         """

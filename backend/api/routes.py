@@ -4,8 +4,11 @@ from typing import List
 from models import Session, Utterance, get_session
 from pydantic import BaseModel
 from datetime import datetime
+from offline.cos_uploader import COSUploader
+from config import settings
 
 router = APIRouter()
+cos_uploader = COSUploader() if settings.tencent_cos_bucket else None
 
 
 @router.get("/health")
@@ -21,6 +24,7 @@ class SessionResponse(BaseModel):
     start_time: datetime
     end_time: datetime | None
     audio_path: str | None
+    audio_url: str | None
     harmful_count: int
     duration_seconds: float | None
 
@@ -62,6 +66,10 @@ async def get_sessions(db: DBSession = Depends(get_session)):
         duration = None
         if session.end_time and session.start_time:
             duration = (session.end_time - session.start_time).total_seconds()
+        audio_url = None
+        if cos_uploader and session.cos_key:
+            play_ttl = getattr(settings, "cos_presign_play_expire_seconds", 3600)
+            audio_url = cos_uploader.generate_presigned_url(session.cos_key, play_ttl)
 
         response.append(
             SessionResponse(
@@ -70,6 +78,7 @@ async def get_sessions(db: DBSession = Depends(get_session)):
                 start_time=session.start_time,
                 end_time=session.end_time,
                 audio_path=session.audio_path,
+                audio_url=audio_url,
                 harmful_count=session.harmful_count,
                 duration_seconds=duration,
             )
@@ -104,6 +113,10 @@ async def get_session_detail(session_id: str, db: DBSession = Depends(get_sessio
     duration = None
     if session.end_time and session.start_time:
         duration = (session.end_time - session.start_time).total_seconds()
+    audio_url = None
+    if cos_uploader and session.cos_key:
+        play_ttl = getattr(settings, "cos_presign_play_expire_seconds", 3600)
+        audio_url = cos_uploader.generate_presigned_url(session.cos_key, play_ttl)
 
     # Build response
     utterance_responses = [
@@ -125,6 +138,7 @@ async def get_session_detail(session_id: str, db: DBSession = Depends(get_sessio
         start_time=session.start_time,
         end_time=session.end_time,
         audio_path=session.audio_path,
+        audio_url=audio_url,
         harmful_count=session.harmful_count,
         duration_seconds=duration,
         utterances=utterance_responses,

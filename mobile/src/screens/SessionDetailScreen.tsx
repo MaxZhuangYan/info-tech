@@ -28,13 +28,14 @@ export default function SessionDetailScreen() {
   }, [sessionId]);
 
   const playAudio = async () => {
-    if (!data?.audio_path || !data.audio_path.startsWith('http')) {
+    const url = data?.audio_url;
+    if (!url) {
       Alert.alert('提示', '音频路径不可用');
       return;
     }
     try {
       setPlaying(true);
-      const { sound } = await Audio.Sound.createAsync({ uri: data.audio_path });
+      const { sound } = await Audio.Sound.createAsync({ uri: url });
       await sound.playAsync();
       sound.setOnPlaybackStatusUpdate((status) => {
         if (!status.isLoaded || !status.isPlaying) {

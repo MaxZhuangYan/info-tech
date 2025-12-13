@@ -27,6 +27,8 @@ async def lifespan(app: FastAPI):
 
     # Create database tables
     create_db_and_tables()
+    from models.db import run_migrations
+    run_migrations()
     logger.info("Database initialized")
 
     # Create audio storage directory

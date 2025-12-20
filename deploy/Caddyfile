@@ -1,14 +1,13 @@
 # Caddy configuration for Family Emotion System
-# Auto HTTPS with Let's Encrypt
+# Listen on port 9000
 
 {
     # Global options
-    auto_https on
-    email admin@example.com  # Change this to your email
+    auto_https off
 }
 
-# Main server block - Use IP for now, replace with domain later
-47.236.106.225 {
+# Main server block - Listen on port 9000
+:9000 {
     # Reverse proxy to backend API
     handle /api/* {
         reverse_proxy backend:8000 {
@@ -27,7 +26,17 @@
         }
     }
 
-    # Serve frontend static files
+    # Static media files (audio uploads) - MUST be before frontend!
+    handle /media/* {
+        reverse_proxy backend:8000 {
+            header_up Host {host}
+            header_up X-Real-IP {remote}
+            header_up X-Forwarded-For {remote}
+            header_up X-Forwarded-Proto {scheme}
+        }
+    }
+
+    # Serve frontend static files (fallback for all other routes)
     handle /* {
         reverse_proxy frontend:80
     }
@@ -46,8 +55,3 @@
         format json
     }
 }
-
-# Redirect www to non-www (optional, for when you add a domain)
-# www.yourdomain.com {
-#     redir https://yourdomain.com{uri} permanent
-# }

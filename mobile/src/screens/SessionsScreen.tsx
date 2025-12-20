@@ -1,17 +1,15 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { View, Text, FlatList, TouchableOpacity, RefreshControl, StyleSheet, Button } from 'react-native';
+import React, { useState, useCallback } from 'react';
+import { View, Text, FlatList, TouchableOpacity, RefreshControl, StyleSheet } from 'react-native';
 import { fetchSessions } from '../api/client';
 import { SessionResponse } from '../types';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../types/navigation';
-import { useAuth } from '../context/AuthContext';
 
 export default function SessionsScreen() {
   const [sessions, setSessions] = useState<SessionResponse[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const { signOut } = useAuth();
 
   const load = async () => {
     setRefreshing(true);
@@ -48,10 +46,6 @@ export default function SessionsScreen() {
 
   return (
     <View style={styles.container}>
-      <View style={styles.actions}>
-        <Button title="上传音频" onPress={() => navigation.navigate('Upload')} />
-        <Button title="退出登录" color="#888" onPress={signOut} />
-      </View>
       <FlatList
         data={sessions}
         keyExtractor={(item) => item.session_id}

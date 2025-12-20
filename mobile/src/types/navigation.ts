@@ -1,7 +1,12 @@
 export type RootStackParamList = {
   Login: undefined;
-  Sessions: undefined;
+  MainTabs: undefined;
   SessionDetail: { sessionId: string };
-  Upload: undefined;
   UploadStatus: { sessionId: string };
+};
+
+export type MainTabParamList = {
+  Sessions: undefined;
+  Upload: undefined;
+  Settings: undefined;
 };

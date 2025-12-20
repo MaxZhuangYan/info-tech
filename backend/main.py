@@ -8,8 +8,11 @@ from models import create_db_and_tables
 from api import router
 from api.auth_routes import router as auth_router
 from api.upload_routes import router as upload_router
+from api.ingest_routes import router as ingest_router
 from ingest import WebSocketHandler
 from config import settings
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 
 # Configure logging
 logging.basicConfig(
@@ -49,6 +52,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Static media mount for uploaded audio
+UPLOAD_DIR = (Path(__file__).resolve().parent / "data" / "audio" / "uploads").resolve()
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/media", StaticFiles(directory=str(UPLOAD_DIR)), name="media")
+
 # Configure CORS
 app.add_middleware(
     CORSMiddleware,
@@ -66,6 +74,7 @@ ws_handler = WebSocketHandler()
 app.include_router(router, prefix="/api", tags=["api"])
 app.include_router(auth_router, prefix="/api/auth", tags=["auth"])
 app.include_router(upload_router, prefix="/api/audio", tags=["upload"])
+app.include_router(ingest_router, prefix="/api/ingest", tags=["ingest"])
 
 
 @app.websocket("/ws")

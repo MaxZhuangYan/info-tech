@@ -188,6 +188,27 @@ python create_admin_user.py
 
 按提示输入用户名、邮箱、密码等信息。
 
+## PCM 直传 ingest MVP（硬件测试）
+
+该功能用于硬件 PCM 分片直传后端，并复用离线识别链路入库。接口说明：  
+`POST /api/ingest/pcm`（headers 见协议文档）  
+`GET /api/ingest/status/{session_id}`
+
+本地运行步骤：
+1. 启动后端服务：
+   ```bash
+   python -m backend.main
+   ```
+2. 运行测试脚本（生成 2 秒 440Hz PCM 分片并发送）：
+   ```bash
+   python tools/test_pcm_ingest.py --base http://localhost:8000
+   ```
+3. 查看会话详情：
+   ```bash
+   curl http://localhost:8000/api/sessions/<session_id>
+   ```
+4. 访问 `audio_url` 进行播放验证。
+
 ## 腾讯云服务配置指南
 
 ### 1. 开通语音识别服务

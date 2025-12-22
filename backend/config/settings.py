@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     cos_presign_asr_expire_seconds: int = 86400   # ASR 预签名有效期（秒）
     cos_presign_play_expire_seconds: int = 3600   # 播放预签名有效期（秒）
 
+    # Public base URL for building media links (e.g., http://47.236.106.225:9000)
+    public_base_url: Optional[str] = None
+
     # OpenRouter (LLM for harmful content analysis)
     openrouter_api_key: str = "REDACTED_OPENROUTER_KEY"
     openrouter_model: str = "google/gemma-2-27b-it"

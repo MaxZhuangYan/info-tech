@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlmodel import Session as DBSession, select
 from typing import List
 from models import Session, Utterance, get_session
@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from datetime import datetime
 from offline.cos_uploader import COSUploader
 from config import settings
+import os
 
 router = APIRouter()
 cos_uploader = COSUploader() if settings.tencent_cos_bucket else None
@@ -50,7 +51,7 @@ class SessionDetailResponse(SessionResponse):
 
 
 @router.get("/sessions", response_model=List[SessionResponse])
-async def get_sessions(db: DBSession = Depends(get_session)):
+async def get_sessions(request: Request, db: DBSession = Depends(get_session)):
     """
     Get list of all sessions
 
@@ -60,16 +61,24 @@ async def get_sessions(db: DBSession = Depends(get_session)):
     statement = select(Session).order_by(Session.start_time.desc())
     sessions = db.exec(statement).all()
 
-    # Calculate duration for each session
+    base = settings.public_base_url or str(request.base_url).rstrip("/")
+
+    def build_audio_url(session: Session) -> str | None:
+        if session.cos_key and cos_uploader:
+            play_ttl = getattr(settings, "cos_presign_play_expire_seconds", 3600)
+            return cos_uploader.generate_presigned_url(session.cos_key, play_ttl)
+        if session.audio_path:
+            if session.audio_path.startswith("http://") or session.audio_path.startswith("https://"):
+                return session.audio_path
+            filename = os.path.basename(session.audio_path)
+            return f"{base}/media/{filename}"
+        return None
+
     response = []
     for session in sessions:
         duration = None
         if session.end_time and session.start_time:
             duration = (session.end_time - session.start_time).total_seconds()
-        audio_url = None
-        if cos_uploader and session.cos_key:
-            play_ttl = getattr(settings, "cos_presign_play_expire_seconds", 3600)
-            audio_url = cos_uploader.generate_presigned_url(session.cos_key, play_ttl)
 
         response.append(
             SessionResponse(
@@ -78,7 +87,7 @@ async def get_sessions(db: DBSession = Depends(get_session)):
                 start_time=session.start_time,
                 end_time=session.end_time,
                 audio_path=session.audio_path,
-                audio_url=audio_url,
+                audio_url=build_audio_url(session),
                 harmful_count=session.harmful_count,
                 duration_seconds=duration,
             )
@@ -88,7 +97,7 @@ async def get_sessions(db: DBSession = Depends(get_session)):
 
 
 @router.get("/sessions/{session_id}", response_model=SessionDetailResponse)
-async def get_session_detail(session_id: str, db: DBSession = Depends(get_session)):
+async def get_session_detail(session_id: str, request: Request, db: DBSession = Depends(get_session)):
     """
     Get detailed information for a specific session
 
@@ -109,14 +118,23 @@ async def get_session_detail(session_id: str, db: DBSession = Depends(get_sessio
     ).order_by(Utterance.start)
     utterances = db.exec(statement).all()
 
+    base = settings.public_base_url or str(request.base_url).rstrip("/")
+
+    def build_audio_url(session: Session) -> str | None:
+        if session.cos_key and cos_uploader:
+            play_ttl = getattr(settings, "cos_presign_play_expire_seconds", 3600)
+            return cos_uploader.generate_presigned_url(session.cos_key, play_ttl)
+        if session.audio_path:
+            if session.audio_path.startswith("http://") or session.audio_path.startswith("https://"):
+                return session.audio_path
+            filename = os.path.basename(session.audio_path)
+            return f"{base}/media/{filename}"
+        return None
+
     # Calculate duration
     duration = None
     if session.end_time and session.start_time:
         duration = (session.end_time - session.start_time).total_seconds()
-    audio_url = None
-    if cos_uploader and session.cos_key:
-        play_ttl = getattr(settings, "cos_presign_play_expire_seconds", 3600)
-        audio_url = cos_uploader.generate_presigned_url(session.cos_key, play_ttl)
 
     # Build response
     utterance_responses = [
@@ -138,7 +156,7 @@ async def get_session_detail(session_id: str, db: DBSession = Depends(get_sessio
         start_time=session.start_time,
         end_time=session.end_time,
         audio_path=session.audio_path,
-        audio_url=audio_url,
+        audio_url=build_audio_url(session),
         harmful_count=session.harmful_count,
         duration_seconds=duration,
         utterances=utterance_responses,

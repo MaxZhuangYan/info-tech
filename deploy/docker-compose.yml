@@ -44,9 +44,9 @@ services:
     container_name: family-caddy
     restart: always
     ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+      - "9000:9000"
+      - "9443:443"
+      - "9443:443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

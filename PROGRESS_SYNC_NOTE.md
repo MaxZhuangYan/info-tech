@@ -428,3 +428,30 @@ Via: 1.1 Caddy
 - 生产 API: http://47.236.106.225:9000
 - PCM Ingest: POST http://47.236.106.225:9000/api/ingest/pcm
 - Status查询: GET http://47.236.106.225:9000/api/ingest/status/{session_id}
+
+---
+
+## 更新 2025-12-23 12:00 (Claude Code)
+
+### Phase 1: 现状确认 ✅
+
+#### 移动端音频库现状
+- **当前依赖**: `expo-av@14.0.7` (mobile/package.json:18)
+- **播放入口**: mobile/src/screens/SessionDetailScreen.tsx:30-50
+- **播放逻辑**:
+  ```typescript
+  const { sound } = await Audio.Sound.createAsync({ uri: url });
+  await sound.playAsync();
+  ```
+- **错误处理**: 当前仅显示 Alert "播放失败"，无详细错误信息
+
+**注意**: Expo 官方已标记 expo-av 的 Audio/Video API 为 deprecated，推荐使用 expo-audio。但本轮**不做迁移**，仅在现有基础上增强可观测性。
+
+#### 后端 ingest 现状
+- **状态存储**: 内存字典 `ingest_status: Dict[str, Dict[str, Any]]` (backend/api/ingest_routes.py:19)
+- **处理方式**: **同步**调用 `OfflineProcessor.process()` (backend/api/ingest_routes.py:88-90)
+- **问题**: final chunk 时阻塞响应，可能导致硬件端超时
+
+---
+
+### Phase 2: P0-2 后端 ingest 后台化 🚧

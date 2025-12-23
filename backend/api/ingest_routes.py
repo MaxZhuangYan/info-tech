@@ -1,13 +1,16 @@
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Request, BackgroundTasks
 from typing import Optional, Dict, Any
 from pathlib import Path
 import wave
 import datetime as dt
 import os
+import logging
 from sqlmodel import Session as DBSession
 
 from models import Session as SessionModel, engine
 from offline.offline_worker import OfflineProcessor
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -23,9 +26,64 @@ def _parse_bool(value: str) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "y"}
 
 
+def _process_audio_background(session_id: str, wav_path: str, device_id: Optional[str]):
+    """
+    Background task to process audio with OfflineProcessor.
+    Updates ingest_status dict with results or errors.
+
+    Note: This is a fire-and-forget task that runs after response is sent.
+    If the server restarts, this task will be lost (MVP limitation).
+    """
+    try:
+        logger.info(f"Background processing started for session {session_id}")
+        processor = OfflineProcessor()
+        utterances = processor.process(wav_path, session_id)
+        harmful_count = sum(1 for u in utterances if u.get("harmful_flag", False))
+
+        # Update session in database
+        with DBSession(engine) as db:
+            session = db.get(SessionModel, session_id)
+            now = dt.datetime.utcnow()
+            if session is None:
+                session = SessionModel(
+                    session_id=session_id,
+                    device_id=device_id or "esp32",
+                    start_time=now,
+                    end_time=now,
+                    audio_path=wav_path,
+                    harmful_count=harmful_count,
+                )
+                db.add(session)
+            else:
+                session.end_time = now
+                session.audio_path = wav_path
+                session.harmful_count = harmful_count
+                if device_id:
+                    session.device_id = device_id
+                db.add(session)
+            db.commit()
+
+        # Update status dict
+        if session_id in ingest_status:
+            ingest_status[session_id]["status"] = "completed"
+            ingest_status[session_id]["utterance_count"] = len(utterances)
+            ingest_status[session_id]["harmful_count"] = harmful_count
+            ingest_status[session_id]["message"] = "completed"
+
+        logger.info(f"Background processing completed for session {session_id}: {len(utterances)} utterances, {harmful_count} harmful")
+
+    except Exception as e:
+        logger.error(f"Background processing failed for session {session_id}: {e}", exc_info=True)
+        # Update status to error (truncate message to avoid huge error strings)
+        if session_id in ingest_status:
+            ingest_status[session_id]["status"] = "error"
+            ingest_status[session_id]["message"] = f"Error: {str(e)[:200]}"
+
+
 @router.post("/pcm")
 async def ingest_pcm(
     request: Request,
+    background_tasks: BackgroundTasks,
     x_session_id: str = Header(..., alias="X-Session-Id"),
     x_chunk_index: int = Header(..., alias="X-Chunk-Index"),
     x_is_final: str = Header(..., alias="X-Is-Final"),
@@ -66,7 +124,7 @@ async def ingest_pcm(
     if not is_final:
         return {"status": "receiving", "received_bytes": status["received_bytes"], "chunks": status["chunks"]}
 
-    # Final chunk: assemble WAV
+    # Final chunk: assemble WAV (fast, no blocking)
     status["status"] = "processing"
     status["message"] = "assembling wav"
     wav_path = UPLOAD_DIR / f"{x_session_id}.wav"
@@ -83,47 +141,24 @@ async def ingest_pcm(
                 wf.writeframes(chunk)
 
     status["wav_path"] = str(wav_path)
-    status["message"] = "processing offline"
+    status["message"] = "processing in background"
 
-    # Create/update session and run offline processing (sync for MVP)
-    processor = OfflineProcessor()
-    utterances = processor.process(str(wav_path), x_session_id)
-    harmful_count = sum(1 for u in utterances if u.get("harmful_flag", False))
+    # Schedule offline processing as background task (runs after response is sent)
+    background_tasks.add_task(
+        _process_audio_background,
+        session_id=x_session_id,
+        wav_path=str(wav_path),
+        device_id=x_device_id
+    )
 
-    with DBSession(engine) as db:
-        session = db.get(SessionModel, x_session_id)
-        now = dt.datetime.utcnow()
-        if session is None:
-            session = SessionModel(
-                session_id=x_session_id,
-                device_id=x_device_id or "esp32",
-                start_time=now,
-                end_time=now,
-                audio_path=str(wav_path),
-                harmful_count=harmful_count,
-            )
-            db.add(session)
-        else:
-            session.end_time = now
-            session.audio_path = str(wav_path)
-            session.harmful_count = harmful_count
-            if x_device_id:
-                session.device_id = x_device_id
-            db.add(session)
-        db.commit()
-
-    status["status"] = "completed"
-    status["utterance_count"] = len(utterances)
-    status["harmful_count"] = harmful_count
-    status["message"] = "completed"
-
+    # Return immediately (processing continues in background)
     return {
-        "status": "completed",
+        "status": "processing",
+        "session_id": x_session_id,
         "received_bytes": status["received_bytes"],
         "chunks": status["chunks"],
-        "wav_path": status["wav_path"],
-        "utterance_count": status["utterance_count"],
-        "harmful_count": status["harmful_count"],
+        "wav_path": str(wav_path),
+        "message": "WAV assembled, processing in background"
     }
 
 

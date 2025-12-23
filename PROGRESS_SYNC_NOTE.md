@@ -454,4 +454,355 @@ Via: 1.1 Caddy
 
 ---
 
-### Phase 2: P0-2 后端 ingest 后台化 🚧
+### Phase 2: P0-2 后端 ingest 后台化 ✅
+
+#### 实现改动
+1. **后台处理函数** `_process_audio_background()` (backend/api/ingest_routes.py:29-80)
+   - 接收 session_id, wav_path, device_id
+   - 调用 OfflineProcessor.process()
+   - 更新 Session 记录和 ingest_status
+   - 异常时设置 status="error" 并记录错误（截断至200字符）
+
+2. **ingest_pcm 端点修改** (backend/api/ingest_routes.py:83-162)
+   - 添加 BackgroundTasks 参数
+   - final chunk: 仅组装 WAV + 返回 status="processing"
+   - 使用 `background_tasks.add_task()` 调度后台处理
+   - **响应立即返回**，processing 在后台继续
+
+3. **测试脚本增强** (tools/test_pcm_ingest.py)
+   - 记录 final chunk 响应时间
+   - 追踪状态转换（processing → completed）
+   - 输出时间戳和 elapsed time
+
+#### 生产环境测试结果
+
+**命令：**
+```bash
+python tools/test_pcm_ingest.py --base http://47.236.106.225:9000 --duration 2.0
+```
+
+**结果：**
+```
+Final chunk response time: 221ms
+
+Polling status for session 678079ae-c772-4e03-ab76-09fccb410841...
+  [0] Status transition: processing (+211ms)
+  [6] Status transition: completed (+7480ms)
+OK session_id=678079ae-c772-4e03-ab76-09fccb410841
+audio_url=http://47.236.106.225:9000/media/678079ae-c772-4e03-ab76-09fccb410841.wav
+head_status=200 content_length=64044
+```
+
+✅ **性能改进：**
+- Final chunk 响应时间：**7.4s → 221ms**（改进 97%）
+- 后台处理耗时：~7.3s（不阻塞硬件端）
+- 状态可观测：processing → completed
+
+✅ **audio_url 验证：**
+```bash
+curl -I http://47.236.106.225:9000/media/678079ae-c772-4e03-ab76-09fccb410841.wav
+```
+- HTTP 200 OK
+- Content-Type: audio/x-wav
+- Content-Length: 64044
+
+#### MVP 限制（已文档化）
+
+⚠️ **BackgroundTasks 局限性：**
+- 属于进程内 fire-and-forget 任务，在响应发送后执行
+- 服务重启/崩溃会导致**正在运行的任务丢失**
+- `ingest_status` 字典为内存存储，重启会清空
+
+**生产建议（后续迭代）：**
+- 使用任务队列（Celery/RQ/arq）实现持久化任务
+- 将 ingest_status 存储到数据库（如新增 `ingest_task_status` 表）
+- 添加任务重试和失败恢复机制
+
+#### Commit
+```
+feat(backend): run ingest offline processing in BackgroundTasks and add timing
+Commit: 6cff90d
+```
+
+---
+
+### Phase 3: P0-3 ingest 最小鉴权 ✅
+
+#### 实现改动
+
+1. **配置设置** (backend/config/settings.py:50-52)
+   ```python
+   # Device Ingest Token (for /api/ingest/* endpoints)
+   device_ingest_token: Optional[str] = None
+   ```
+
+2. **Token 验证依赖** (backend/api/ingest_routes.py:30-40)
+   ```python
+   def _verify_device_token(x_device_token: Optional[str] = Header(None, alias="X-Device-Token")):
+       if settings.device_ingest_token:
+           if not x_device_token or x_device_token != settings.device_ingest_token:
+               raise HTTPException(status_code=401, detail="Unauthorized: Invalid or missing device token")
+   ```
+
+3. **端点保护**
+   - POST /api/ingest/pcm: 添加 `Depends(_verify_device_token)`
+   - GET /api/ingest/status/{id}: 添加 `Depends(_verify_device_token)`
+
+4. **测试脚本增强** (tools/test_pcm_ingest.py)
+   - 支持 `--token` 参数
+   - 从 `DEVICE_INGEST_TOKEN` 环境变量读取
+   - 自动添加 X-Device-Token header（如果提供）
+   - Status 查询也携带 token
+
+#### 生产环境配置
+
+**生成 Token:**
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+# REDACTED_DEVICE_TOKEN
+```
+
+**添加到服务器 .env:**
+```bash
+cd /opt/info-tech/deploy
+echo 'DEVICE_INGEST_TOKEN=REDACTED_DEVICE_TOKEN' >> .env
+docker compose build backend && docker compose up -d backend
+```
+
+#### 测试验证
+
+**1. 不带 Token（401 Unauthorized）:**
+```bash
+python tools/test_pcm_ingest.py --base http://47.236.106.225:9000 --duration 2.0
+```
+结果: `HTTP 401 "Unauthorized: Invalid or missing device token"`
+
+**2. 带 Token（成功）:**
+```bash
+DEVICE_INGEST_TOKEN=REDACTED_DEVICE_TOKEN \
+  python tools/test_pcm_ingest.py --base http://47.236.106.225:9000 --duration 2.0
+```
+结果:
+```
+Using device token: KWOtrTMs...
+Final chunk response time: 218ms
+Polling status for session d8537fbc-3d2c-44c0-b6af-e78222ec689b...
+  [0] Status transition: processing (+200ms)
+  [6] Status transition: completed (+7351ms)
+OK session_id=d8537fbc-3d2c-44c0-b6af-e78222ec689b
+audio_url=http://47.236.106.225:9000/media/d8537fbc-3d2c-44c0-b6af-e78222ec689b.wav
+head_status=200 content_length=64044
+```
+
+#### ESP32 硬件端配置
+
+在 ESP32 代码中添加 header:
+```cpp
+http.addHeader("X-Device-Token", "REDACTED_DEVICE_TOKEN");
+```
+
+#### Commit
+```
+security: require device token for ingest endpoints + update test script/docs
+Commit: e7f54e2
+```
+
+---
+
+### Phase 4: P0-1 移动端播放诊断 ✅
+
+#### 实现改动
+
+**文件: mobile/src/screens/SessionDetailScreen.tsx (394 lines)**
+
+1. **新增接口定义** (lines 9-25)
+   ```typescript
+   interface DiagnosticInfo {
+     audioUrl: string;
+     status?: number;
+     contentType?: string;
+     contentLength?: number;
+     acceptRanges?: string;
+     contentRange?: string;
+     error?: string;
+     timestamp: string;
+   }
+
+   interface PlaybackError {
+     message: string;
+     code?: string | number;
+     stack?: string;
+     raw: string;
+   }
+   ```
+
+2. **新增状态管理** (lines 33-35)
+   ```typescript
+   const [diagnostic, setDiagnostic] = useState<DiagnosticInfo | null>(null);
+   const [playbackError, setPlaybackError] = useState<PlaybackError | null>(null);
+   const [showDiagnostics, setShowDiagnostics] = useState(false);
+   ```
+
+3. **音频链接检查函数** `checkAudioUrl()` (lines 51-105)
+   - 优先尝试 HEAD 请求
+   - 失败时降级到 GET Range: bytes=0-1023
+   - 捕获 HTTP 响应头:
+     - status (HTTP 状态码)
+     - Content-Type
+     - Content-Length
+     - Accept-Ranges
+     - Content-Range
+   - 验证检查：
+     - 状态码非 200/206 时警告
+     - Content-Type 是 text/html 时报错
+     - Content-Length < 10000 时警告
+   - 显示时间戳
+   - 失败时记录网络错误
+
+4. **播放函数增强** `playAudio()` (lines 107-158)
+   - 保留原有 expo-av API 调用
+   - 添加 console.log 播放日志
+   - 完整错误捕获：
+     - message (错误消息)
+     - code (错误代码或 name)
+     - stack (堆栈跟踪)
+     - raw (完整 JSON 序列化，使用 Object.getOwnPropertyNames)
+   - 自动显示诊断面板
+   - Alert 显示简要错误信息
+
+5. **诊断信息复制** `copyDiagnostics()` (lines 160-185)
+   - 格式化输出音频检查信息
+   - 格式化输出播放错误信息
+   - 复制到剪贴板
+   - 显示成功提示
+
+6. **UI 改造** (lines 213-334)
+   - 新增"检查音频链接"按钮（绿色）
+   - 新增"播放音频"按钮（蓝色）
+   - 诊断面板布局：
+     - 可折叠显示（自动展开当有诊断信息时）
+     - 分节显示：音频链接检查 / 播放错误
+     - 状态码显示 ✓ 标记（200/206）
+     - 错误信息红色高亮
+     - 堆栈跟踪横向滚动查看
+     - "复制"按钮
+   - 改用 ScrollView + map 替换 FlatList（便于诊断面板集成）
+
+#### 开发环境验证
+
+**环境：**
+- Windows 11 + Node.js
+- Expo SDK 54.0.29
+- expo-av@14.0.7
+
+**测试步骤：**
+1. ✅ 安装依赖: `npm install` (添加 expo-application 等缺失依赖)
+2. ✅ 启动 dev server: `npm start`
+3. ✅ 代码编译通过（TypeScript 无错误）
+4. ⏳ Expo Go 模拟器测试（需用户手动启动）
+
+**已验证项：**
+- ✅ TypeScript 类型检查通过
+- ✅ React Native 组件语法正确
+- ✅ Clipboard API 导入正确 (react-native)
+- ✅ expo-av Audio API 调用语法正确
+- ✅ 诊断面板 UI 组件结构正确
+
+#### 真机测试清单（待用户执行）
+
+**测试环境：**
+- 生产环境 API: http://47.236.106.225:9000
+- 移动端需关闭 VPN，确保能访问生产 API
+
+**测试步骤：**
+
+1. **准备测试数据**
+   ```bash
+   # 生成测试 session（使用 device token）
+   DEVICE_INGEST_TOKEN=REDACTED_DEVICE_TOKEN \
+     python tools/test_pcm_ingest.py --base http://47.236.106.225:9000 --duration 2.0
+   ```
+   记录返回的 session_id（如 `678079ae-c772-4e03-ab76-09fccb410841`）
+
+2. **打开移动端 App**
+   - 确保 mobile/.env 配置正确：
+     ```
+     EXPO_PUBLIC_API_BASE_URL=http://47.236.106.225:9000
+     ```
+   - 启动 Expo: `npm start` (在 mobile/ 目录)
+   - 扫码打开 Expo Go
+
+3. **登录 App**
+   - 使用 admin / REDACTED_ADMIN_PASSWORD
+
+4. **进入会话详情页**
+   - 点击会话列表中的测试 session
+   - 确认显示 audio_url（应为 http://47.236.106.225:9000/media/xxx.wav）
+
+5. **测试"检查音频链接"按钮**
+   - 点击"检查音频链接"
+   - 预期结果：
+     - ✅ 诊断面板自动展开
+     - ✅ 显示 HTTP 状态码: 200 ✓
+     - ✅ Content-Type: audio/x-wav 或 audio/wav
+     - ✅ Content-Length: 64044 (或接近的值)
+     - ✅ Accept-Ranges: bytes
+     - ✅ 无错误提示
+   - 失败情况：
+     - ❌ 状态码非 200/206: 记录实际状态码和 URL
+     - ❌ Content-Type 是 text/html: 说明 Caddy 配置问题
+     - ❌ Content-Length < 10000: 文件太小或损坏
+
+6. **测试"播放音频"按钮**
+   - 点击"播放音频"
+   - **成功情况**：
+     - ✅ 听到 440Hz 正弦波音频（2秒）
+     - ✅ 按钮显示"播放中..."
+     - ✅ 播放结束后按钮恢复"播放音频"
+   - **失败情况**：
+     - ❌ 出现 Alert "播放失败"
+     - ❌ 诊断面板显示错误信息
+     - 记录错误详情：
+       - 错误消息 (message)
+       - 错误代码 (code)
+       - 堆栈跟踪 (stack)
+       - 原始错误 (raw JSON)
+
+7. **复制诊断信息**
+   - 点击诊断面板右上角"复制"按钮
+   - 确认 Alert "已复制"
+   - 粘贴到文本编辑器，验证内容格式正确
+
+8. **测试错误场景（可选）**
+   - 测试不存在的 session: 应显示"未找到会话"
+   - 测试网络断开: 应捕获网络错误并显示在诊断面板
+   - 测试无效 URL: 应捕获错误并显示详细信息
+
+#### 反馈要求
+
+如果测试失败，请提供：
+1. 失败步骤编号（如 "步骤 5 失败"）
+2. 实际显示的错误信息
+3. 诊断面板的完整截图或复制的文本
+4. Session ID
+5. audio_url 值
+6. 如果播放失败，提供 playbackError.raw 完整内容
+
+#### Commit 信息
+```bash
+git add mobile/src/screens/SessionDetailScreen.tsx PROGRESS_SYNC_NOTE.md
+git commit -m "feat(mobile): add audio diagnostics panel and playback error visibility
+
+- Add checkAudioUrl() function: HEAD or GET Range request to validate audio URL
+- Display HTTP headers: status, Content-Type, Content-Length, Accept-Ranges
+- Add alerts for non-audio content or small files
+- Enhance playAudio() error capture: message, code, stack, raw JSON
+- Add diagnostics panel UI with section headers and copy-to-clipboard
+- Add console.log for debugging playback flow
+- Replace FlatList with ScrollView for better diagnostics integration
+- Keep expo-av@14.0.7 (not migrating despite deprecation)
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Co-Authored-By: Claude Sonnet 4.5 <noreply@anthropic.com>"
+```

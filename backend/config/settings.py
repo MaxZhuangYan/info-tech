@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60 * 24  # 24 hours
 
+    # Device Ingest Token (for /api/ingest/* endpoints)
+    # Set this in .env to enable device authentication for PCM uploads
+    device_ingest_token: Optional[str] = None
+
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"

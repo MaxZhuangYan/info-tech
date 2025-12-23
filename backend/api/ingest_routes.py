@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Header, HTTPException, Request, BackgroundTasks
+from fastapi import APIRouter, Header, HTTPException, Request, BackgroundTasks, Depends
 from typing import Optional, Dict, Any
 from pathlib import Path
 import wave
@@ -9,6 +9,7 @@ from sqlmodel import Session as DBSession
 
 from models import Session as SessionModel, engine
 from offline.offline_worker import OfflineProcessor
+from config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,19 @@ ingest_status: Dict[str, Dict[str, Any]] = {}
 
 def _parse_bool(value: str) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "y"}
+
+
+def _verify_device_token(x_device_token: Optional[str] = Header(None, alias="X-Device-Token")):
+    """
+    Verify device token for ingest endpoints.
+    If DEVICE_INGEST_TOKEN is set in settings, require matching token in header.
+    """
+    if settings.device_ingest_token:
+        if not x_device_token or x_device_token != settings.device_ingest_token:
+            raise HTTPException(
+                status_code=401,
+                detail="Unauthorized: Invalid or missing device token"
+            )
 
 
 def _process_audio_background(session_id: str, wav_path: str, device_id: Optional[str]):
@@ -93,6 +107,7 @@ async def ingest_pcm(
     x_pcm_format: str = Header(..., alias="X-PCM-Format"),
     x_filename: Optional[str] = Header(None, alias="X-Filename"),
     x_device_id: Optional[str] = Header(None, alias="X-Device-Id"),
+    _token_verified: None = Depends(_verify_device_token),
 ):
     if x_sample_rate != 16000 or x_channels != 1 or x_bit_depth != 16 or x_pcm_format != "s16le":
         raise HTTPException(status_code=400, detail="Unsupported PCM format")
@@ -163,7 +178,10 @@ async def ingest_pcm(
 
 
 @router.get("/status/{session_id}")
-async def ingest_status_detail(session_id: str):
+async def ingest_status_detail(
+    session_id: str,
+    _token_verified: None = Depends(_verify_device_token),
+):
     if session_id not in ingest_status:
         raise HTTPException(status_code=404, detail="Session not found")
     return ingest_status[session_id]

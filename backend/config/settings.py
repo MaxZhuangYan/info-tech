@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     # Public base URL for building media links (e.g., http://47.236.106.225:9000)
     public_base_url: Optional[str] = None
 
+    @property
+    def PUBLIC_BASE_URL(self) -> Optional[str]:
+        """Alias for public_base_url (uppercase) for backward compatibility"""
+        return self.public_base_url
+
     # OpenRouter (LLM for harmful content analysis)
     openrouter_api_key: str = "REDACTED_OPENROUTER_KEY"
     openrouter_model: str = "google/gemma-2-27b-it"

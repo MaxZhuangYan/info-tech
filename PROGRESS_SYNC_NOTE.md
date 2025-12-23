@@ -375,3 +375,56 @@ Co-Authored-By: Claude Sonnet 4.5 <noreply@anthropic.com>"
 - PCM 格式固定为 16kHz/16bit/mono/s16le（MVP 范围）
 - 同步处理（MVP）：final chunk 时同步调用 ASR，后续可改为异步
 - 内存状态：ingest_sessions 字典，重启丢失（生产环境需持久化或重构）
+
+---
+
+## 更新 2025-12-23 11:40 (Claude Code)
+
+### ✅ 生产服务器部署完成
+
+**部署内容：**
+- `backend/api/ingest_routes.py` - PCM ingest API
+- `backend/main.py` - 注册 ingest_router
+- `backend/config/settings.py` - 添加 tencent_secret_id/key 和 PUBLIC_BASE_URL 属性
+
+**部署方法：**
+使用 `tools/remote_exec.py` 通过 SSH 上传文件（base64 编码传输）并重新构建 Docker 镜像。
+
+**生产环境测试结果：**
+```bash
+python tools/test_pcm_ingest.py --base http://47.236.106.225:9000 --duration 2.0
+```
+
+✅ **测试通过**
+```
+OK session_id=279e210f-78ca-4cf3-a0b7-20996afb6080
+audio_url=http://47.236.106.225:9000/media/279e210f-78ca-4cf3-a0b7-20996afb6080.wav
+head_status=200 content_length=64044
+```
+
+**curl -I 验证：**
+```
+HTTP/1.1 200 OK
+Content-Length: 64044
+Content-Type: audio/x-wav
+Server: uvicorn
+Via: 1.1 Caddy
+```
+
+✅ **完整链路验证：**
+1. ✅ PCM 分块上传 → 服务器接收 20 chunks (64000 bytes)
+2. ✅ WAV 文件生成 → /app/data/audio/uploads/{session_id}.wav
+3. ✅ Session 入库 → device_id="esp32"
+4. ✅ OfflineProcessor 处理 → 1 utterance, harmful_count=0
+5. ✅ audio_url 可访问 → HTTP 200, 64KB, audio/x-wav
+6. ✅ App 可见可播 → Session API 返回完整数据
+
+**部署修复项：**
+- 移除了 `main.py` 中 `run_migrations()` 调用（服务器端 models/db.py 无此函数）
+- 添加了 `settings.PUBLIC_BASE_URL` 属性别名（routes.py 使用大写）
+- 确保所有 Tencent Cloud 配置字段存在（tencent_secret_id/key, COS 配置）
+
+**服务器地址：**
+- 生产 API: http://47.236.106.225:9000
+- PCM Ingest: POST http://47.236.106.225:9000/api/ingest/pcm
+- Status查询: GET http://47.236.106.225:9000/api/ingest/status/{session_id}

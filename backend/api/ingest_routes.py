@@ -20,6 +20,17 @@ INGEST_DIR = UPLOAD_DIR / "ingest"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 INGEST_DIR.mkdir(parents=True, exist_ok=True)
 
+# In-memory status tracking (MVP: single-process only)
+# Structure: {
+#   "session_id": {
+#     "status": "receiving" | "processing" | "completed" | "error",
+#     "expected_next_index": int,  # For idempotency/ordering
+#     "received_bytes": int,
+#     "chunks": int,
+#     "wav_path": str | None,
+#     ...
+#   }
+# }
 ingest_status: Dict[str, Dict[str, Any]] = {}
 
 
@@ -109,20 +120,25 @@ async def ingest_pcm(
     x_device_id: Optional[str] = Header(None, alias="X-Device-Id"),
     _token_verified: None = Depends(_verify_device_token),
 ):
+    """
+    PCM chunk ingestion endpoint with idempotency and ordering control.
+
+    Idempotency: Same (session_id, chunk_index) can be sent multiple times (retry-safe).
+    Ordering: Chunks must arrive in sequential order (0, 1, 2, ...).
+    """
     if x_sample_rate != 16000 or x_channels != 1 or x_bit_depth != 16 or x_pcm_format != "s16le":
-        raise HTTPException(status_code=400, detail="Unsupported PCM format")
+        raise HTTPException(status_code=400, detail="Unsupported PCM format (only 16kHz/16bit/mono/s16le)")
 
     is_final = _parse_bool(x_is_final)
     pcm_path = INGEST_DIR / f"{x_session_id}.pcm"
     data = await request.body()
 
-    with open(pcm_path, "ab") as f:
-        f.write(data)
-
+    # Initialize or get session status
     status = ingest_status.setdefault(
         x_session_id,
         {
             "status": "receiving",
+            "expected_next_index": 0,
             "received_bytes": 0,
             "chunks": 0,
             "wav_path": None,
@@ -131,15 +147,50 @@ async def ingest_pcm(
             "message": "receiving",
         },
     )
+
+    expected = status["expected_next_index"]
+
+    # Idempotency: Duplicate chunk (retry)
+    if x_chunk_index < expected:
+        logger.info(f"Session {x_session_id}: Duplicate chunk {x_chunk_index} (expected {expected}), treating as retry")
+        return {
+            "ok": True,
+            "session_id": x_session_id,
+            "chunk": x_chunk_index,
+            "message": f"Chunk {x_chunk_index} already received (idempotent retry)"
+        }
+
+    # Ordering: Out-of-order chunk
+    if x_chunk_index > expected:
+        logger.warning(f"Session {x_session_id}: Out-of-order chunk {x_chunk_index} (expected {expected})")
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "Out of order chunk",
+                "received_index": x_chunk_index,
+                "expected_next_index": expected,
+                "message": f"Expected chunk {expected} but received {x_chunk_index}"
+            }
+        )
+
+    # Valid chunk: append to PCM file
+    with open(pcm_path, "ab") as f:
+        f.write(data)
+
     status["received_bytes"] += len(data)
     status["chunks"] += 1
-    status["status"] = "receiving"
+    status["expected_next_index"] = x_chunk_index + 1
     status["message"] = f"received chunk {x_chunk_index}"
 
     if not is_final:
-        return {"status": "receiving", "received_bytes": status["received_bytes"], "chunks": status["chunks"]}
+        return {
+            "ok": True,
+            "session_id": x_session_id,
+            "chunk": x_chunk_index,
+            "received_bytes": status["received_bytes"]
+        }
 
-    # Final chunk: assemble WAV (fast, no blocking)
+    # Final chunk: assemble WAV
     status["status"] = "processing"
     status["message"] = "assembling wav"
     wav_path = UPLOAD_DIR / f"{x_session_id}.wav"
@@ -158,7 +209,16 @@ async def ingest_pcm(
     status["wav_path"] = str(wav_path)
     status["message"] = "processing in background"
 
-    # Schedule offline processing as background task (runs after response is sent)
+    # Build audio_url for client
+    audio_filename = f"{x_session_id}.wav"
+    if settings.public_base_url:
+        audio_url = f"{settings.public_base_url}/media/{audio_filename}"
+    else:
+        # Fallback to request base URL
+        base = str(request.base_url).rstrip("/")
+        audio_url = f"{base}/media/{audio_filename}"
+
+    # Schedule offline processing as background task
     background_tasks.add_task(
         _process_audio_background,
         session_id=x_session_id,
@@ -166,14 +226,14 @@ async def ingest_pcm(
         device_id=x_device_id
     )
 
-    # Return immediately (processing continues in background)
+    # Return immediately with audio_url
     return {
-        "status": "processing",
+        "ok": True,
         "session_id": x_session_id,
+        "final": True,
+        "audio_url": audio_url,
         "received_bytes": status["received_bytes"],
-        "chunks": status["chunks"],
-        "wav_path": str(wav_path),
-        "message": "WAV assembled, processing in background"
+        "chunks": status["chunks"]
     }
 
 

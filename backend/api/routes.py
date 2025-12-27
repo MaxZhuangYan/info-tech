@@ -90,9 +90,10 @@ async def get_sessions(
     base = settings.public_base_url or str(request.base_url).rstrip("/")
 
     def build_audio_url(session: Session) -> str | None:
-        if session.cos_key and cos_uploader:
+        cos_key = getattr(session, "cos_key", None)
+        if cos_key and cos_uploader:
             play_ttl = getattr(settings, "cos_presign_play_expire_seconds", 3600)
-            return cos_uploader.generate_presigned_url(session.cos_key, play_ttl)
+            return cos_uploader.generate_presigned_url(cos_key, play_ttl)
         if session.audio_path:
             if session.audio_path.startswith("http://") or session.audio_path.startswith("https://"):
                 return session.audio_path
@@ -147,9 +148,10 @@ async def get_session_detail(session_id: str, request: Request, db: DBSession = 
     base = settings.public_base_url or str(request.base_url).rstrip("/")
 
     def build_audio_url(session: Session) -> str | None:
-        if session.cos_key and cos_uploader:
+        cos_key = getattr(session, "cos_key", None)
+        if cos_key and cos_uploader:
             play_ttl = getattr(settings, "cos_presign_play_expire_seconds", 3600)
-            return cos_uploader.generate_presigned_url(session.cos_key, play_ttl)
+            return cos_uploader.generate_presigned_url(cos_key, play_ttl)
         if session.audio_path:
             if session.audio_path.startswith("http://") or session.audio_path.startswith("https://"):
                 return session.audio_path

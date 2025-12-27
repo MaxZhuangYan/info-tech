@@ -191,6 +191,61 @@ async def get_session_detail(session_id: str, request: Request, db: DBSession = 
     )
 
 
+@router.get("/utterances", response_model=List[UtteranceResponse])
+async def get_utterances(
+    db: DBSession = Depends(get_session),
+    session_id: str | None = None,
+    device_id: str | None = None,
+    harmful: bool | None = None,
+    limit: int = 100,
+    offset: int = 0,
+):
+    """
+    Get list of utterances with optional filters (across all sessions)
+
+    Args:
+        session_id: Filter by specific session ID
+        device_id: Filter by device ID (queries sessions first)
+        harmful: Filter by harmful flag (true/false)
+        limit: Maximum number of results (default 100)
+        offset: Number of results to skip (default 0)
+
+    Returns:
+        List of utterances matching the filters
+    """
+    statement = select(Utterance).order_by(Utterance.session_id, Utterance.start)
+
+    # Filter by session_id directly
+    if session_id:
+        statement = statement.where(Utterance.session_id == session_id)
+
+    # Filter by device_id (requires join with Session)
+    if device_id:
+        statement = statement.join(Session).where(Session.device_id == device_id)
+
+    # Filter by harmful flag
+    if harmful is not None:
+        statement = statement.where(Utterance.harmful_flag == harmful)
+
+    # Apply pagination
+    statement = statement.offset(offset).limit(limit)
+
+    utterances = db.exec(statement).all()
+
+    return [
+        UtteranceResponse(
+            id=utt.id,
+            session_id=utt.session_id,
+            start=utt.start,
+            end=utt.end,
+            speaker=utt.speaker,
+            text=utt.text,
+            harmful_flag=utt.harmful_flag,
+        )
+        for utt in utterances
+    ]
+
+
 @router.get("/health")
 async def health_check():
     """Health check endpoint"""

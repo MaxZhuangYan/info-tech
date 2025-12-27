@@ -51,14 +51,40 @@ class SessionDetailResponse(SessionResponse):
 
 
 @router.get("/sessions", response_model=List[SessionResponse])
-async def get_sessions(request: Request, db: DBSession = Depends(get_session)):
+async def get_sessions(
+    request: Request,
+    db: DBSession = Depends(get_session),
+    device_id: str | None = None,
+    has_harmful: bool | None = None,
+    limit: int = 100,
+    offset: int = 0,
+):
     """
-    Get list of all sessions
+    Get list of sessions with optional filters
+
+    Args:
+        device_id: Filter by device ID (e.g., "esp32", "web_upload")
+        has_harmful: Filter by harmful content (true/false)
+        limit: Maximum number of results (default 100)
+        offset: Number of results to skip (default 0)
 
     Returns:
         List of sessions with metadata
     """
     statement = select(Session).order_by(Session.start_time.desc())
+
+    # Apply filters
+    if device_id:
+        statement = statement.where(Session.device_id == device_id)
+    if has_harmful is not None:
+        if has_harmful:
+            statement = statement.where(Session.harmful_count > 0)
+        else:
+            statement = statement.where(Session.harmful_count == 0)
+
+    # Apply pagination
+    statement = statement.offset(offset).limit(limit)
+
     sessions = db.exec(statement).all()
 
     base = settings.public_base_url or str(request.base_url).rstrip("/")

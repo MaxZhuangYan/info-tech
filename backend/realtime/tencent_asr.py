@@ -27,6 +27,7 @@ class TencentRealtimeASR:
     """
 
     def __init__(self):
+        self.appid = settings.tencent_appid
         self.secret_id = settings.tencent_secret_id
         self.secret_key = settings.tencent_secret_key
         self.engine_model_type = "16k_zh"  # 16k 中文通用模型
@@ -50,7 +51,7 @@ class TencentRealtimeASR:
 
         # 拼接签名原文字符串
         signature_str = (
-            f"asr.cloud.tencent.com/asr/v2/{self.secret_id}"
+            f"asr.cloud.tencent.com/asr/v2/{self.appid}"
             f"?expired={expired}&timestamp={timestamp}&voice_id={voice_id}"
         )
 
@@ -84,12 +85,13 @@ class TencentRealtimeASR:
 
         # 构建 WebSocket URL
         ws_url = (
-            f"wss://asr.cloud.tencent.com/asr/v2/{self.secret_id}"
+            f"wss://asr.cloud.tencent.com/asr/v2/{self.appid}"
             f"?expired={expired}"
             f"&timestamp={timestamp}"
             f"&voice_id={voice_id}"
             f"&engine_model_type={self.engine_model_type}"
             f"&voice_format=1"  # 1: pcm
+            f"&secretid={self.secret_id}"
             f"&signature={signature}"
         )
 

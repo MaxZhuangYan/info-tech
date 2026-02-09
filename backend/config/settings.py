@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     ws_port: int = 8000
 
     # Tencent Cloud ASR
+    tencent_appid: str = "1314143047"  # 实时语音识别需要的 APPID
     tencent_secret_id: str = "REDACTED_TENCENT_SECRET_ID"
     tencent_secret_key: str = "REDACTED_TENCENT_SECRET_KEY"
     tencent_asr_region: str = "ap-guangzhou"

@@ -5,6 +5,7 @@ import SessionsList from './pages/SessionsList'
 import SessionDetail from './pages/SessionDetail'
 import AudioUpload from './pages/AudioUpload'
 import Login from './pages/Login'
+import Register from './pages/Register'
 import './index.css'
 
 // Check if user is logged in
@@ -18,6 +19,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<Login />} />
+        <Route path="/register" element={<Register />} />
         <Route path="/" element={<Navigate to="/sessions" replace />} />
         <Route path="/sessions" element={<PrivateRoute><SessionsList /></PrivateRoute>} />
         <Route path="/sessions/:id" element={<PrivateRoute><SessionDetail /></PrivateRoute>} />

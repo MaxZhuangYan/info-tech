@@ -9,6 +9,8 @@ from api import router
 from api.auth_routes import router as auth_router
 from api.upload_routes import router as upload_router
 from api.ingest_routes import router as ingest_router
+from api.ws_ingest_routes import router as ws_ingest_router
+from api.ws_realtime_routes import router as ws_realtime_router
 from ingest import WebSocketHandler
 from config import settings
 from fastapi.staticfiles import StaticFiles
@@ -30,8 +32,6 @@ async def lifespan(app: FastAPI):
 
     # Create database tables
     create_db_and_tables()
-    from models.db import run_migrations
-    run_migrations()
     logger.info("Database initialized")
 
     # Create audio storage directory
@@ -75,6 +75,8 @@ app.include_router(router, prefix="/api", tags=["api"])
 app.include_router(auth_router, prefix="/api/auth", tags=["auth"])
 app.include_router(upload_router, prefix="/api/audio", tags=["upload"])
 app.include_router(ingest_router, prefix="/api/ingest", tags=["ingest"])
+app.include_router(ws_ingest_router, prefix="/ws/ingest", tags=["ws-ingest"])
+app.include_router(ws_realtime_router, prefix="/ws/realtime", tags=["ws-realtime"])
 
 
 @app.websocket("/ws")
@@ -83,14 +85,20 @@ async def websocket_endpoint(websocket: WebSocket):
     await ws_handler.handle_connection(websocket)
 
 
-@app.get("/")
-async def root():
-    """Root endpoint"""
-    return {
-        "message": "Family Emotion Interaction System API",
-        "version": "1.0.0",
-        "docs": "/docs",
-    }
+# Serve frontend static files (must be after all API routes)
+from fastapi.responses import FileResponse
+
+FRONTEND_DIR = Path("/home/zhuang/www/dist")
+if FRONTEND_DIR.exists():
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIR / "assets")), name="frontend-assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa(full_path: str):
+        """Catch-all route for React SPA - must be last"""
+        file_path = FRONTEND_DIR / full_path
+        if file_path.is_file():
+            return FileResponse(file_path)
+        return FileResponse(FRONTEND_DIR / "index.html")
 
 
 if __name__ == "__main__":

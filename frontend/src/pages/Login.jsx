@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 
 function Login() {
   const [username, setUsername] = useState('');
@@ -41,8 +41,8 @@ function Login() {
   };
 
   const handleQuickLogin = () => {
-    setUsername('admin');
-    setPassword('admin123');
+    setUsername('test');
+    setPassword('test123456');
   };
 
   return (
@@ -103,8 +103,14 @@ function Login() {
 
           <div className="login-tips">
             <p>💡 测试账号</p>
-            <p>用户名: <code>admin</code></p>
-            <p>密码: <code>admin123</code></p>
+            <p>用户名: <code>test</code></p>
+            <p>密码: <code>test123456</code></p>
+          </div>
+
+          <div className="login-footer">
+            <p>
+              还没有账号？<Link to="/register" className="register-link">立即注册</Link>
+            </p>
           </div>
         </form>
       </div>

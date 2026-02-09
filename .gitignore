@@ -45,3 +45,34 @@ logs/
 # OS
 .DS_Store
 Thumbs.db
+nul
+
+# Sensitive files
+server_password.md
+apikey.md
+deploy/.env
+tools/config.json
+
+# Large / temp files
+*.tar.gz
+*.zip
+*.m4a
+*.mp3
+*.wav
+temp_routes.b64
+ffmpeg-*/
+
+# Build artifacts
+backend/data/
+backend/venv/
+
+# Mobile
+mobile/node_modules/
+
+# Non-code directories
+claude-info-tech-history/
+evidence/
+multimodal-escalation/
+MindMap/
+remote-executor/
+backendapiingest_routes.py

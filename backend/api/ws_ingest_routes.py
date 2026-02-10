@@ -5,6 +5,7 @@ WebSocket PCM Ingest - Long connection streaming upload
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException, Query, BackgroundTasks
 from typing import Optional, Dict, Any
 from pathlib import Path
+import asyncio
 import wave
 import datetime as dt
 import struct
@@ -19,6 +20,26 @@ from config import settings
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _append_pcm_chunk(pcm_path: Path, payload: bytes) -> None:
+    """Synchronous disk append — runs in thread pool so it doesn't block the event loop."""
+    with open(pcm_path, "ab") as f:
+        f.write(payload)
+
+
+def _pcm_to_wav(pcm_path: Path, wav_path: Path) -> None:
+    """Convert raw PCM file to WAV (16kHz, 16-bit, mono). Runs in thread pool."""
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        with open(pcm_path, "rb") as pf:
+            while True:
+                chunk = pf.read(4096)
+                if not chunk:
+                    break
+                wf.writeframes(chunk)
 
 UPLOAD_DIR = (Path(__file__).resolve().parents[1] / "data" / "audio" / "uploads").resolve()
 INGEST_DIR = UPLOAD_DIR / "ingest"
@@ -193,64 +214,37 @@ async def ws_ingest_pcm(
                 }))
                 continue
 
-            # Valid chunk: append to PCM file
-            with open(pcm_path, "ab") as f:
-                f.write(pcm_payload)
-
+            # Valid chunk: update state and ACK immediately (before disk write)
             status["received_bytes"] += len(pcm_payload)
             status["chunks"] += 1
             status["expected_next_index"] = chunk_index + 1
             status["message"] = f"received chunk {chunk_index}"
 
-            # Send ACK
+            # ACK first, then write async — prevents blocking the ESP32
             if not is_final:
                 await websocket.send_text(json.dumps({
                     "ok": True,
                     "chunk_index": chunk_index,
                     "received_bytes": status["received_bytes"]
                 }))
+                # Async disk write after ACK
+                await asyncio.to_thread(_append_pcm_chunk, pcm_path, pcm_payload)
                 continue
 
-            # Final chunk: assemble WAV
+            # Final chunk: ACK immediately, then assemble WAV async
             logger.info(f"[WS] Session {session_id}: Final chunk received, assembling WAV")
             status["status"] = "processing"
             status["message"] = "assembling wav"
             wav_path = UPLOAD_DIR / f"{session_id}.wav"
-
-            # Convert PCM to WAV (16kHz, 16-bit, mono, s16le)
-            with wave.open(str(wav_path), "wb") as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)  # 16-bit
-                wf.setframerate(16000)
-                with open(pcm_path, "rb") as pf:
-                    while True:
-                        chunk = pf.read(4096)
-                        if not chunk:
-                            break
-                        wf.writeframes(chunk)
-
-            status["wav_path"] = str(wav_path)
-            status["message"] = "processing in background"
 
             # Build audio_url
             audio_filename = f"{session_id}.wav"
             if settings.public_base_url:
                 audio_url = f"{settings.public_base_url}/media/{audio_filename}"
             else:
-                # Fallback to hardcoded base (需要根据实际部署配置)
-                audio_url = f"http://play.devc.me:8000/media/{audio_filename}"
+                audio_url = f"http://43.142.49.126:9000/media/{audio_filename}"
 
-            # 启动后台处理任务（注意：WebSocket 没有 BackgroundTasks，需要手动处理）
-            # 这里简化为立即启动，实际生产环境建议用任务队列（如 Celery）
-            import asyncio
-            asyncio.create_task(asyncio.to_thread(
-                _process_audio_background_ws,
-                session_id=session_id,
-                wav_path=str(wav_path),
-                device_id=device_id
-            ))
-
-            # Send final response
+            # ACK final immediately — device gets audio_url without waiting for disk
             await websocket.send_text(json.dumps({
                 "ok": True,
                 "final": True,
@@ -259,6 +253,21 @@ async def ws_ingest_pcm(
                 "received_bytes": status["received_bytes"],
                 "chunks": status["chunks"]
             }))
+
+            # Async: write final chunk to disk, convert PCM→WAV, then trigger ASR
+            async def _finalize():
+                await asyncio.to_thread(_append_pcm_chunk, pcm_path, pcm_payload)
+                await asyncio.to_thread(_pcm_to_wav, pcm_path, wav_path)
+                status["wav_path"] = str(wav_path)
+                status["message"] = "processing in background"
+                asyncio.create_task(asyncio.to_thread(
+                    _process_audio_background_ws,
+                    session_id=session_id,
+                    wav_path=str(wav_path),
+                    device_id=device_id
+                ))
+
+            asyncio.create_task(_finalize())
 
             # Close connection gracefully after final
             await websocket.close(code=1000, reason="Session completed")

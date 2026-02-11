@@ -698,6 +698,11 @@ body {
   background-color: #d9d9d9;
 }
 
+.device-status-dot.recording {
+  background-color: #ff4d4f;
+  animation: pulse 0.8s ease-in-out infinite;
+}
+
 .device-main {
   flex: 1;
   min-width: 0;
@@ -735,6 +740,11 @@ body {
 .device-online-text.online {
   color: #52c41a;
   font-weight: 500;
+}
+
+.device-online-text.recording {
+  color: #ff4d4f;
+  font-weight: 600;
 }
 
 .device-actions {

@@ -14,6 +14,7 @@ function getAuthHeaders() {
 
 function DeviceManage() {
   const [devices, setDevices] = useState([]);
+  const [recordingDeviceIds, setRecordingDeviceIds] = useState(new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [newDeviceId, setNewDeviceId] = useState('');
@@ -37,7 +38,24 @@ function DeviceManage() {
     }
   };
 
-  useEffect(() => { loadDevices(); }, []);
+  // 轮询活跃会话，获取正在录音的设备
+  const pollActive = async () => {
+    try {
+      const res = await fetch('/ws/ingest/active');
+      if (res.ok) {
+        const data = await res.json();
+        const ids = new Set((data.active || []).map(s => s.device_id).filter(Boolean));
+        setRecordingDeviceIds(ids);
+      }
+    } catch (e) {}
+  };
+
+  useEffect(() => {
+    loadDevices();
+    pollActive();
+    const timer = setInterval(pollActive, 3000);
+    return () => clearInterval(timer);
+  }, []);
 
   const handleAdd = async (e) => {
     e.preventDefault();
@@ -141,7 +159,7 @@ function DeviceManage() {
             {devices.map((d) => (
               <div key={d.device_id} className="device-item">
                 <div className="device-status-dot-wrap">
-                  <span className={`device-status-dot ${d.is_online ? 'online' : 'offline'}`} />
+                  <span className={`device-status-dot ${recordingDeviceIds.has(d.device_id) ? 'recording' : d.is_online ? 'online' : 'offline'}`} />
                 </div>
                 <div className="device-main">
                   <div className="device-row-top">
@@ -164,8 +182,8 @@ function DeviceManage() {
                     )}
                   </div>
                   <div className="device-row-bottom">
-                    <span className={`device-online-text ${d.is_online ? 'online' : ''}`}>
-                      {d.is_online ? '在线' : '离线'}
+                    <span className={`device-online-text ${recordingDeviceIds.has(d.device_id) ? 'recording' : d.is_online ? 'online' : ''}`}>
+                      {recordingDeviceIds.has(d.device_id) ? '录音中' : d.is_online ? '在线' : '离线'}
                     </span>
                     {d.last_seen && (
                       <span className="device-last-seen">最后在线: {formatDateTime(d.last_seen)}</span>

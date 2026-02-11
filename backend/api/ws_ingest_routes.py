@@ -179,32 +179,117 @@ def _process_audio_background_ws(session_id: str, wav_path: str, device_id: Opti
             ws_ingest_status[session_id]["message"] = f"Error: {str(e)[:200]}"
 
 
+async def _ws_ingest_raw(
+    websocket: WebSocket,
+    session_id: Optional[str],
+    device_id: Optional[str],
+) -> None:
+    """
+    协议 B：裸 PCM 流模式（raw=1）
+    - 无 5 字节头，直接发二进制 PCM
+    - 不发 ACK
+    - 断开即触发 ASR
+    """
+    await websocket.accept()
+
+    # 自动生成 session_id
+    if not session_id:
+        ts = dt.datetime.utcnow().strftime("%Y%m%d%H%M%S")
+        suffix = abs(hash(device_id or "unknown")) % 100000
+        session_id = f"{ts}_{suffix}"
+
+    logger.info(f"[WS-RAW] Connection accepted: session={session_id} device={device_id}")
+
+    owner_user_id = _lookup_device_owner(device_id)
+    _set_device_online(device_id, True)
+
+    pcm_path = INGEST_DIR / f"{session_id}.pcm"
+    status = ws_ingest_status.setdefault(session_id, {
+        "status": "receiving",
+        "device_id": device_id,
+        "expected_next_index": 0,
+        "received_bytes": 0,
+        "chunks": 0,
+        "wav_path": None,
+        "utterance_count": 0,
+        "harmful_count": 0,
+        "message": "receiving (raw mode)",
+    })
+
+    try:
+        while True:
+            data = await websocket.receive_bytes()
+            if not data:
+                continue
+            status["received_bytes"] += len(data)
+            status["chunks"] += 1
+            status["expected_next_index"] += 1
+            # Broadcast to live listeners
+            if device_id:
+                await _broadcast_to_device_listeners(device_id, data)
+            # Async disk write, no await needed for throughput
+            await asyncio.to_thread(_append_pcm_chunk, pcm_path, data)
+
+    except WebSocketDisconnect:
+        logger.info(f"[WS-RAW] Device disconnected: session={session_id}, bytes={status['received_bytes']}")
+    except Exception as e:
+        logger.error(f"[WS-RAW] Error session={session_id}: {e}", exc_info=True)
+    finally:
+        _set_device_online(device_id, False)
+
+    # 无论正常断开还是异常，只要收到了数据就触发处理
+    if status["received_bytes"] < 640:
+        logger.warning(f"[WS-RAW] Session {session_id}: too short ({status['received_bytes']} bytes), skip processing")
+        ws_ingest_status[session_id]["status"] = "skipped"
+        return
+
+    wav_path = UPLOAD_DIR / f"{session_id}.wav"
+    status["status"] = "processing"
+    status["message"] = "assembling wav"
+
+    async def _finalize_raw():
+        await asyncio.to_thread(_pcm_to_wav, pcm_path, wav_path)
+        status["wav_path"] = str(wav_path)
+        asyncio.create_task(asyncio.to_thread(
+            _process_audio_background_ws,
+            session_id=session_id,
+            wav_path=str(wav_path),
+            device_id=device_id,
+            user_id=owner_user_id,
+        ))
+
+    asyncio.create_task(_finalize_raw())
+
+
 @router.websocket("/pcm")
 async def ws_ingest_pcm(
     websocket: WebSocket,
     device_token: Optional[str] = Query(None),
     session_id: Optional[str] = Query(None),
     device_id: Optional[str] = Query(None),
+    raw: Optional[int] = Query(None),
 ):
     """
     WebSocket PCM 分片上传端点
 
-    协议：
-    - 连接时通过 query parameter 传入 device_token, session_id, device_id
-    - 每个二进制消息格式：
-      [0:4]   chunk_index (uint32 big-endian)
-      [4]     flags (bit0=is_final)
-      [5:]    PCM payload (s16le, 16kHz, mono, 16-bit)
-    - 服务端返回文本 JSON ACK:
-      {"ok": true, "chunk_index": N}
-      或错误：{"ok": false, "error": "...", "expected": N}
-    - 收到 final=1 后返回：
-      {"final": true, "audio_url": "..."}
+    协议 A（默认，raw 不传或 raw=0）：
+    - 每帧格式：[0:4] chunk_index (uint32 big-endian) | [4] flags (bit0=is_final) | [5:] PCM payload
+    - 服务端返回 JSON ACK，收到 final=1 后关闭连接
+
+    协议 B（raw=1，无头部裸流模式，适合 IoT 设备连续推流）：
+    - session_id 可不传，服务端按 device_id + 时间戳自动生成
+    - 每帧为裸 PCM 二进制（s16le, 16kHz, mono），无头部，无 ACK
+    - 设备断开连接即视为 final，自动触发 ASR 处理
     """
     # Step 1: 验证 token
     if not _verify_ws_device_token(device_token):
         logger.warning(f"[WS] Unauthorized connection attempt with token: {device_token}")
         await websocket.close(code=1008, reason="Unauthorized: Invalid device token")
+        return
+
+    # raw=1 模式走单独的处理函数
+    if raw == 1:
+        await _ws_ingest_raw(websocket, session_id=session_id, device_id=device_id)
         return
 
     # Step 2: 验证 session_id

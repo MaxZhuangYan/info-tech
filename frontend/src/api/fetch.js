@@ -16,11 +16,20 @@ function getAuthHeaders() {
  * Fetch all sessions
  * @returns {Promise<Array>} List of sessions
  */
+function handleUnauthorized(response) {
+  if (response.status === 401 || response.status === 403) {
+    localStorage.removeItem('access_token');
+    window.location.href = '/login';
+    throw new Error('登录已过期，请重新登录');
+  }
+}
+
 export async function fetchSessions() {
   const response = await fetch(`${API_BASE_URL}/sessions`, {
     headers: getAuthHeaders()
   });
   if (!response.ok) {
+    handleUnauthorized(response);
     throw new Error('Failed to fetch sessions');
   }
   return response.json();
@@ -36,6 +45,7 @@ export async function fetchSessionDetail(sessionId) {
     headers: getAuthHeaders()
   });
   if (!response.ok) {
+    handleUnauthorized(response);
     throw new Error('Failed to fetch session detail');
   }
   return response.json();

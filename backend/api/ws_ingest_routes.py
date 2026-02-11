@@ -24,10 +24,28 @@ router = APIRouter()
 # 旁听者 WebSocket 连接池: session_id → set of WebSocket
 ws_listeners: Dict[str, set] = {}
 
+# 设备级旁听者: device_id → set of WebSocket（跨会话持续监听）
+ws_device_listeners: Dict[str, set] = {}
+
 
 async def _broadcast_to_listeners(session_id: str, pcm_payload: bytes) -> None:
     """将 PCM 数据广播给该 session 的所有旁听者，单个失败不影响其他"""
     listeners = ws_listeners.get(session_id)
+    if not listeners:
+        return
+    dead = []
+    for ws in listeners:
+        try:
+            await ws.send_bytes(pcm_payload)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        listeners.discard(ws)
+
+
+async def _broadcast_to_device_listeners(device_id: str, pcm_payload: bytes) -> None:
+    """将 PCM 数据广播给该设备的所有持续旁听者"""
+    listeners = ws_device_listeners.get(device_id)
     if not listeners:
         return
     dead = []
@@ -209,6 +227,7 @@ async def ws_ingest_pcm(
         session_id,
         {
             "status": "receiving",
+            "device_id": device_id,
             "expected_next_index": 0,
             "received_bytes": 0,
             "chunks": 0,
@@ -278,6 +297,8 @@ async def ws_ingest_pcm(
                 }))
                 # Broadcast to web listeners (after ACK, before disk write)
                 await _broadcast_to_listeners(session_id, pcm_payload)
+                if device_id:
+                    await _broadcast_to_device_listeners(device_id, pcm_payload)
                 # Async disk write after ACK
                 await asyncio.to_thread(_append_pcm_chunk, pcm_path, pcm_payload)
                 continue
@@ -307,7 +328,7 @@ async def ws_ingest_pcm(
 
             # Broadcast final chunk + notify listeners session ended
             await _broadcast_to_listeners(session_id, pcm_payload)
-            # Send JSON "end" signal to listeners
+            # Send JSON "end" signal to session listeners
             listeners = ws_listeners.get(session_id)
             if listeners:
                 end_msg = json.dumps({"type": "end", "session_id": session_id})
@@ -316,6 +337,17 @@ async def ws_ingest_pcm(
                         await ws.send_text(end_msg)
                     except Exception:
                         pass
+            # Send final chunk + "boundary" to device listeners (keep alive)
+            if device_id:
+                await _broadcast_to_device_listeners(device_id, pcm_payload)
+                dev_listeners = ws_device_listeners.get(device_id)
+                if dev_listeners:
+                    boundary_msg = json.dumps({"type": "boundary", "session_id": session_id})
+                    for ws in list(dev_listeners):
+                        try:
+                            await ws.send_text(boundary_msg)
+                        except Exception:
+                            pass
 
             # Async: write final chunk to disk, convert PCM→WAV, then trigger ASR
             async def _finalize():
@@ -376,9 +408,11 @@ async def ws_ingest_active_sessions():
         if st.get("status") == "receiving":
             sessions.append({
                 "session_id": sid,
+                "device_id": st.get("device_id"),
                 "chunks": st.get("chunks", 0),
                 "received_bytes": st.get("received_bytes", 0),
                 "listener_count": len(ws_listeners.get(sid, set())),
+                "device_listener_count": len(ws_device_listeners.get(st.get("device_id", ""), set())),
             })
     return {"active": sessions}
 
@@ -416,3 +450,35 @@ async def ws_listen(
         ws_listeners.get(session_id, set()).discard(websocket)
         if session_id in ws_listeners and not ws_listeners[session_id]:
             del ws_listeners[session_id]
+
+
+@router.websocket("/device-listen")
+async def ws_device_listen(
+    websocket: WebSocket,
+    device_id: str = Query(...),
+):
+    """
+    设备级持续旁听端点 — 跨会话持续接收指定设备的 PCM 音频流
+
+    发送给浏览器的消息:
+    - binary: 原始 PCM payload (s16le, 16kHz, mono)
+    - text JSON: {"type":"boundary","session_id":"..."} 表示会话边界（连接保持）
+    """
+    await websocket.accept()
+    logger.info(f"[DeviceListen] Browser connected to device {device_id}")
+
+    if device_id not in ws_device_listeners:
+        ws_device_listeners[device_id] = set()
+    ws_device_listeners[device_id].add(websocket)
+
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        logger.info(f"[DeviceListen] Browser disconnected from device {device_id}")
+    except Exception as e:
+        logger.error(f"[DeviceListen] Error for device {device_id}: {e}")
+    finally:
+        ws_device_listeners.get(device_id, set()).discard(websocket)
+        if device_id in ws_device_listeners and not ws_device_listeners[device_id]:
+            del ws_device_listeners[device_id]

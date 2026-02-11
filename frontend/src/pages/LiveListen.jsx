@@ -2,13 +2,13 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 function LiveListen() {
-  const [activeSessions, setActiveSessions] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedSession, setSelectedSession] = useState(null);
+  const [devices, setDevices] = useState([]);
+  const [activeDeviceIds, setActiveDeviceIds] = useState(new Set());
+  const [selectedDevice, setSelectedDevice] = useState(null);
   const [listening, setListening] = useState(false);
   const [receivedBytes, setReceivedBytes] = useState(0);
   const [volume, setVolume] = useState(0);
-  const [ended, setEnded] = useState(false);
+  const [status, setStatus] = useState('idle'); // idle | connecting | live | waiting
   const navigate = useNavigate();
 
   const wsRef = useRef(null);
@@ -17,80 +17,105 @@ function LiveListen() {
   const analyserRef = useRef(null);
   const animFrameRef = useRef(null);
   const canvasRef = useRef(null);
+  const selectedDeviceRef = useRef(null);
 
-  // Poll active sessions
-  useEffect(() => {
-    let timer;
-    const poll = async () => {
-      try {
-        const res = await fetch('/ws/ingest/active');
-        if (res.ok) {
-          const data = await res.json();
-          setActiveSessions(data.active || []);
-        }
-      } catch (e) {
-        console.error('Failed to poll active sessions', e);
-      } finally {
-        setLoading(false);
+  // Fetch user's bound devices
+  const loadDevices = useCallback(async () => {
+    try {
+      const token = localStorage.getItem('access_token');
+      const res = await fetch('/api/devices', {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setDevices(data);
       }
-    };
-    poll();
-    timer = setInterval(poll, 3000);
-    return () => clearInterval(timer);
+    } catch (e) {
+      console.error('Failed to load devices', e);
+    }
   }, []);
+
+  // Poll active sessions to know which devices are currently streaming
+  const pollActive = useCallback(async () => {
+    try {
+      const res = await fetch('/ws/ingest/active');
+      if (res.ok) {
+        const data = await res.json();
+        const ids = new Set((data.active || []).map(s => s.device_id).filter(Boolean));
+        setActiveDeviceIds(ids);
+      }
+    } catch (e) {
+      console.error('Failed to poll active', e);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDevices();
+    pollActive();
+    const timer = setInterval(pollActive, 3000);
+    return () => clearInterval(timer);
+  }, [loadDevices, pollActive]);
 
   // Cleanup on unmount
   useEffect(() => {
-    return () => {
-      stopListening();
-    };
+    return () => stopListening();
   }, []);
 
-  const startListening = useCallback((sessionId) => {
-    setSelectedSession(sessionId);
+  const connectToDevice = useCallback((deviceId) => {
+    // Close existing connection
+    if (wsRef.current) {
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close();
+      audioCtxRef.current = null;
+    }
+
+    selectedDeviceRef.current = deviceId;
+    setSelectedDevice(deviceId);
     setReceivedBytes(0);
-    setEnded(false);
     setListening(true);
+    setStatus('connecting');
 
     // Create AudioContext
     const audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
     audioCtxRef.current = audioCtx;
     nextPlayTimeRef.current = audioCtx.currentTime;
 
-    // Analyser for volume meter
+    // Analyser for waveform
     const analyser = audioCtx.createAnalyser();
     analyser.fftSize = 256;
     analyser.connect(audioCtx.destination);
     analyserRef.current = analyser;
 
-    // Connect WebSocket
+    // Connect device-level WebSocket
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/ingest/listen?session_id=${sessionId}`);
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/ingest/device-listen?device_id=${deviceId}`);
     ws.binaryType = 'arraybuffer';
     wsRef.current = ws;
 
     ws.onopen = () => {
-      console.log('[Listen] WebSocket connected');
+      setStatus('waiting');
     };
 
     ws.onmessage = (event) => {
       if (typeof event.data === 'string') {
-        // JSON message (e.g. session end)
         try {
           const msg = JSON.parse(event.data);
-          if (msg.type === 'end') {
-            setEnded(true);
-            setListening(false);
+          if (msg.type === 'boundary') {
+            // Session ended but device connection stays - reset playback state
+            nextPlayTimeRef.current = audioCtxRef.current ? audioCtxRef.current.currentTime : 0;
+            setStatus('waiting');
           }
-        } catch (e) {
-          console.warn('Invalid JSON from listen WS', e);
-        }
+        } catch (e) {}
         return;
       }
 
-      // Binary PCM data: s16le, 16kHz, mono
+      // Binary PCM data
       const arrayBuffer = event.data;
       setReceivedBytes(prev => prev + arrayBuffer.byteLength);
+      setStatus('live');
 
       const int16 = new Int16Array(arrayBuffer);
       const float32 = new Float32Array(int16.length);
@@ -98,22 +123,24 @@ function LiveListen() {
         float32[i] = int16[i] / 32768;
       }
 
-      // Create audio buffer and schedule playback
-      const buffer = audioCtx.createBuffer(1, float32.length, 16000);
+      const ctx = audioCtxRef.current;
+      if (!ctx) return;
+
+      const buffer = ctx.createBuffer(1, float32.length, 16000);
       buffer.getChannelData(0).set(float32);
 
-      const source = audioCtx.createBufferSource();
+      const source = ctx.createBufferSource();
       source.buffer = buffer;
-      source.connect(analyser);
+      source.connect(analyserRef.current);
 
-      const now = audioCtx.currentTime;
+      const now = ctx.currentTime;
       const startTime = Math.max(nextPlayTimeRef.current, now);
       source.start(startTime);
       nextPlayTimeRef.current = startTime + buffer.duration;
 
-      // Update volume
-      const dataArray = new Uint8Array(analyser.frequencyBinCount);
-      analyser.getByteTimeDomainData(dataArray);
+      // Volume
+      const dataArray = new Uint8Array(analyserRef.current.frequencyBinCount);
+      analyserRef.current.getByteTimeDomainData(dataArray);
       let sum = 0;
       for (let i = 0; i < dataArray.length; i++) {
         const v = (dataArray[i] - 128) / 128;
@@ -122,18 +149,14 @@ function LiveListen() {
       setVolume(Math.sqrt(sum / dataArray.length));
     };
 
-    ws.onerror = (e) => {
-      console.error('[Listen] WebSocket error', e);
-    };
+    ws.onerror = () => setStatus('waiting');
 
     ws.onclose = () => {
-      console.log('[Listen] WebSocket closed');
-      if (!ended) {
-        setListening(false);
-      }
+      setListening(false);
+      setStatus('idle');
     };
 
-    // Start canvas animation
+    // Start waveform animation
     drawWaveform();
   }, []);
 
@@ -151,11 +174,13 @@ function LiveListen() {
       animFrameRef.current = null;
     }
     setListening(false);
-    setSelectedSession(null);
+    setSelectedDevice(null);
     setVolume(0);
+    setStatus('idle');
   }, []);
 
   const drawWaveform = useCallback(() => {
+    if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     const draw = () => {
       animFrameRef.current = requestAnimationFrame(draw);
       const canvas = canvasRef.current;
@@ -168,11 +193,11 @@ function LiveListen() {
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
       analyser.getByteTimeDomainData(dataArray);
 
-      ctx.fillStyle = '#f0f2f5';
+      ctx.fillStyle = '#0a0a0a';
       ctx.fillRect(0, 0, width, height);
 
       ctx.lineWidth = 2;
-      ctx.strokeStyle = '#1890ff';
+      ctx.strokeStyle = status === 'live' ? '#00ff88' : '#334';
       ctx.beginPath();
 
       const sliceWidth = width / dataArray.length;
@@ -188,7 +213,7 @@ function LiveListen() {
       ctx.stroke();
     };
     draw();
-  }, []);
+  }, [status]);
 
   const formatBytes = (bytes) => {
     if (bytes < 1024) return bytes + ' B';
@@ -196,11 +221,18 @@ function LiveListen() {
     return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
   };
 
+  const statusLabel = {
+    idle: '',
+    connecting: '连接中...',
+    waiting: '等待设备录音...',
+    live: '正在收音',
+  };
+
   return (
     <div className="container">
       <div className="header">
         <h1>实时监听</h1>
-        <p>监听硬件设备正在采集的音频</p>
+        <p>持续接收设备采集的音频</p>
       </div>
 
       <button className="back-button" onClick={() => navigate('/sessions')}>
@@ -208,79 +240,82 @@ function LiveListen() {
       </button>
 
       <div className="live-layout">
-        {/* 左侧：活跃设备列表 */}
+        {/* 左侧：设备列表 */}
         <div className="live-sidebar">
-          <h3 className="live-section-title">活跃设备</h3>
-          {loading ? (
-            <div className="loading">加载中...</div>
-          ) : activeSessions.length === 0 ? (
-            <div className="live-empty">暂无设备在线录音</div>
+          <h3 className="live-section-title">我的设备</h3>
+          {devices.length === 0 ? (
+            <div className="live-empty">
+              暂无绑定设备<br />
+              <button
+                className="back-button"
+                style={{ marginTop: 12, fontSize: 13 }}
+                onClick={() => navigate('/devices')}
+              >
+                去绑定设备
+              </button>
+            </div>
           ) : (
             <div className="live-device-list">
-              {activeSessions.map((s) => (
-                <div
-                  key={s.session_id}
-                  className={`live-device-item ${selectedSession === s.session_id ? 'active' : ''}`}
-                  onClick={() => !listening && startListening(s.session_id)}
-                >
-                  <div className="live-device-indicator" />
-                  <div className="live-device-info">
-                    <span className="live-device-id">{s.session_id.slice(0, 12)}...</span>
-                    <span className="live-device-meta">
-                      {s.chunks} 片 / {formatBytes(s.received_bytes)}
-                    </span>
-                    {s.listener_count > 0 && (
-                      <span className="live-listener-count">{s.listener_count} 人在听</span>
+              {devices.map((d) => {
+                const isActive = activeDeviceIds.has(d.device_id);
+                const isSelected = selectedDevice === d.device_id;
+                return (
+                  <div
+                    key={d.device_id}
+                    className={`live-device-item ${isSelected ? 'active' : ''}`}
+                    onClick={() => {
+                      if (isSelected && listening) {
+                        stopListening();
+                      } else {
+                        connectToDevice(d.device_id);
+                      }
+                    }}
+                  >
+                    <div
+                      className="live-device-indicator"
+                      style={{ backgroundColor: isActive ? '#00ff88' : (d.is_online ? '#faad14' : '#555') }}
+                    />
+                    <div className="live-device-info">
+                      <span className="live-device-id">{d.name || d.device_id}</span>
+                      <span className="live-device-meta">
+                        {isActive ? '录音中' : (d.is_online ? '在线' : '离线')}
+                      </span>
+                    </div>
+                    {isSelected && listening && (
+                      <span style={{ fontSize: 11, color: '#aaa', marginLeft: 'auto' }}>点击停止</span>
                     )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
 
         {/* 右侧：播放区 */}
         <div className="live-player">
-          {!selectedSession && !ended && (
+          {!selectedDevice ? (
             <div className="live-placeholder">
-              选择左侧活跃设备开始监听
+              选择左侧设备开始持续监听<br />
+              <span style={{ fontSize: 13, color: '#888', marginTop: 8, display: 'block' }}>
+                设备录音时自动收音，不录音时等待
+              </span>
             </div>
-          )}
-
-          {ended && (
-            <div className="live-ended">
-              <h3>会话已结束</h3>
-              <p>共接收 {formatBytes(receivedBytes)} 音频数据</p>
-              <button
-                className="back-button"
-                style={{ marginTop: 16 }}
-                onClick={() => navigate(`/sessions/${selectedSession}`)}
-              >
-                查看会话详情
-              </button>
-              <button
-                className="back-button"
-                style={{ marginTop: 16, marginLeft: 12, backgroundColor: '#52c41a' }}
-                onClick={() => { setEnded(false); setSelectedSession(null); }}
-              >
-                继续监听
-              </button>
-            </div>
-          )}
-
-          {selectedSession && !ended && (
+          ) : (
             <div className="live-playing">
               <div className="live-status">
-                <span className={`live-dot ${listening ? 'active' : ''}`} />
-                <span>{listening ? '正在监听...' : '已断开'}</span>
+                <span className={`live-dot ${status === 'live' ? 'active' : ''}`}
+                  style={{ backgroundColor: status === 'live' ? '#00ff88' : status === 'waiting' ? '#faad14' : '#555' }}
+                />
+                <span style={{ color: status === 'live' ? '#00ff88' : '#aaa' }}>
+                  {statusLabel[status]}
+                </span>
               </div>
 
               <div className="live-session-info">
-                <p>Session: {selectedSession}</p>
+                <p>设备: {devices.find(d => d.device_id === selectedDevice)?.name || selectedDevice}</p>
                 <p>已接收: {formatBytes(receivedBytes)}</p>
               </div>
 
-              {/* 波形图 */}
               <canvas
                 ref={canvasRef}
                 className="live-waveform"
@@ -288,11 +323,13 @@ function LiveListen() {
                 height={120}
               />
 
-              {/* 音量条 */}
               <div className="live-volume-bar">
                 <div
                   className="live-volume-fill"
-                  style={{ width: `${Math.min(volume * 300, 100)}%` }}
+                  style={{
+                    width: `${Math.min(volume * 300, 100)}%`,
+                    backgroundColor: status === 'live' ? '#00ff88' : '#334'
+                  }}
                 />
               </div>
 

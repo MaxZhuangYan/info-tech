@@ -9,15 +9,21 @@ function LiveListen() {
   const [receivedBytes, setReceivedBytes] = useState(0);
   const [volume, setVolume] = useState(0);
   const [status, setStatus] = useState('idle'); // idle | connecting | live | waiting
+  const [subtitles, setSubtitles] = useState([]); // [{text, is_final, ts, id}]
+  const [partialText, setPartialText] = useState('');
+  const [alerts, setAlerts] = useState([]); // [{text, severity, keywords, ts}]
   const navigate = useNavigate();
 
-  const wsRef = useRef(null);
+  const wsRef = useRef(null);       // audio WS (device-listen)
+  const asrWsRef = useRef(null);    // subtitle WS (realtime/subscribe)
   const audioCtxRef = useRef(null);
   const nextPlayTimeRef = useRef(0);
   const analyserRef = useRef(null);
   const animFrameRef = useRef(null);
   const canvasRef = useRef(null);
+  const subtitlesEndRef = useRef(null);
   const selectedDeviceRef = useRef(null);
+  const subtitleIdRef = useRef(0);
 
   // Fetch user's bound devices
   const loadDevices = useCallback(async () => {
@@ -61,22 +67,28 @@ function LiveListen() {
     return () => stopListening();
   }, []);
 
+  // Auto-scroll subtitles
+  useEffect(() => {
+    if (subtitlesEndRef.current) {
+      subtitlesEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [subtitles, partialText]);
+
   const connectToDevice = useCallback((deviceId) => {
-    // Close existing connection
-    if (wsRef.current) {
-      wsRef.current.close();
-      wsRef.current = null;
-    }
-    if (audioCtxRef.current) {
-      audioCtxRef.current.close();
-      audioCtxRef.current = null;
-    }
+    // Close existing connections
+    if (wsRef.current) { wsRef.current.close(); wsRef.current = null; }
+    if (asrWsRef.current) { asrWsRef.current.close(); asrWsRef.current = null; }
+    if (audioCtxRef.current) { audioCtxRef.current.close(); audioCtxRef.current = null; }
 
     selectedDeviceRef.current = deviceId;
     setSelectedDevice(deviceId);
     setReceivedBytes(0);
     setListening(true);
     setStatus('connecting');
+    setSubtitles([]);
+    setPartialText('');
+    setAlerts([]);
+    subtitleIdRef.current = 0;
 
     // Create AudioContext
     const audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
@@ -89,22 +101,20 @@ function LiveListen() {
     analyser.connect(audioCtx.destination);
     analyserRef.current = analyser;
 
-    // Connect device-level WebSocket
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+
+    // ── WS A: Audio stream (device-listen) ──
     const ws = new WebSocket(`${proto}//${window.location.host}/ws/ingest/device-listen?device_id=${deviceId}`);
     ws.binaryType = 'arraybuffer';
     wsRef.current = ws;
 
-    ws.onopen = () => {
-      setStatus('waiting');
-    };
+    ws.onopen = () => setStatus('waiting');
 
     ws.onmessage = (event) => {
       if (typeof event.data === 'string') {
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === 'boundary') {
-            // Session ended but device connection stays - reset playback state
             nextPlayTimeRef.current = audioCtxRef.current ? audioCtxRef.current.currentTime : 0;
             setStatus('waiting');
           }
@@ -150,29 +160,48 @@ function LiveListen() {
     };
 
     ws.onerror = () => setStatus('waiting');
+    ws.onclose = () => { setListening(false); setStatus('idle'); };
 
-    ws.onclose = () => {
-      setListening(false);
-      setStatus('idle');
+    // ── WS B: Realtime ASR subtitles ──
+    const asrWs = new WebSocket(`${proto}//${window.location.host}/ws/realtime/subscribe?device_id=${deviceId}`);
+    asrWsRef.current = asrWs;
+
+    asrWs.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'asr') {
+          if (msg.is_final) {
+            // Final text → commit to subtitles list
+            subtitleIdRef.current += 1;
+            setSubtitles(prev => [...prev.slice(-99), { text: msg.text, is_final: true, ts: msg.timestamp, id: subtitleIdRef.current }]);
+            setPartialText('');
+          } else {
+            // Partial → show as grey overlay
+            setPartialText(msg.text);
+          }
+        } else if (msg.type === 'harmful_alert') {
+          setAlerts(prev => [...prev.slice(-19), {
+            text: msg.text,
+            severity: msg.severity,
+            keywords: msg.keywords || [],
+            ts: msg.timestamp,
+          }]);
+        }
+      } catch (e) {}
     };
+
+    asrWs.onerror = (e) => console.error('ASR WS error', e);
+    asrWs.onclose = () => console.log('ASR WS closed');
 
     // Start waveform animation
     drawWaveform();
   }, []);
 
   const stopListening = useCallback(() => {
-    if (wsRef.current) {
-      wsRef.current.close();
-      wsRef.current = null;
-    }
-    if (audioCtxRef.current) {
-      audioCtxRef.current.close();
-      audioCtxRef.current = null;
-    }
-    if (animFrameRef.current) {
-      cancelAnimationFrame(animFrameRef.current);
-      animFrameRef.current = null;
-    }
+    if (wsRef.current) { wsRef.current.close(); wsRef.current = null; }
+    if (asrWsRef.current) { asrWsRef.current.close(); asrWsRef.current = null; }
+    if (audioCtxRef.current) { audioCtxRef.current.close(); audioCtxRef.current = null; }
+    if (animFrameRef.current) { cancelAnimationFrame(animFrameRef.current); animFrameRef.current = null; }
     setListening(false);
     setSelectedDevice(null);
     setVolume(0);
@@ -232,7 +261,7 @@ function LiveListen() {
     <div className="container">
       <div className="header">
         <h1>实时监听</h1>
-        <p>持续接收设备采集的音频</p>
+        <p>持续接收设备采集的音频 + 实时语音识别字幕</p>
       </div>
 
       <button className="back-button" onClick={() => navigate('/sessions')}>
@@ -291,13 +320,13 @@ function LiveListen() {
           )}
         </div>
 
-        {/* 右侧：播放区 */}
-        <div className="live-player">
+        {/* 右侧：播放区 + 字幕 */}
+        <div className="live-player" style={{ flexDirection: 'column', alignItems: 'stretch', justifyContent: 'flex-start' }}>
           {!selectedDevice ? (
-            <div className="live-placeholder">
+            <div className="live-placeholder" style={{ margin: 'auto' }}>
               选择左侧设备开始持续监听<br />
               <span style={{ fontSize: 13, color: '#888', marginTop: 8, display: 'block' }}>
-                设备录音时自动收音，不录音时等待
+                设备录音时自动收音 + 实时出字
               </span>
             </div>
           ) : (
@@ -332,6 +361,39 @@ function LiveListen() {
                   }}
                 />
               </div>
+
+              {/* ── 实时字幕区域 ── */}
+              <div className="live-subtitles">
+                <h4 className="live-subtitles-title">实时字幕</h4>
+                <div className="live-subtitles-scroll">
+                  {subtitles.length === 0 && !partialText && (
+                    <div className="live-subtitles-empty">等待语音识别结果...</div>
+                  )}
+                  {subtitles.map((s) => (
+                    <div key={s.id} className="live-subtitle-line final">{s.text}</div>
+                  ))}
+                  {partialText && (
+                    <div className="live-subtitle-line partial">{partialText}</div>
+                  )}
+                  <div ref={subtitlesEndRef} />
+                </div>
+              </div>
+
+              {/* ── 有害告警 ── */}
+              {alerts.length > 0 && (
+                <div className="live-alerts">
+                  <h4 className="live-alerts-title">有害语句告警</h4>
+                  {alerts.slice(-5).map((a, i) => (
+                    <div key={i} className="live-alert-item">
+                      <span className="live-alert-severity">{'★'.repeat(Math.min(a.severity, 5))}</span>
+                      <span className="live-alert-text">{a.text}</span>
+                      {a.keywords.length > 0 && (
+                        <span className="live-alert-kw">{a.keywords.join(', ')}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <button
                 className="reset-button"

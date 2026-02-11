@@ -71,6 +71,12 @@ function SessionsList() {
         >
           设备管理
         </button>
+        <button
+          className="upload-button-main review-feed-button"
+          onClick={() => navigate('/review')}
+        >
+          复盘流
+        </button>
       </div>
 
       {sessions.length === 0 ? (

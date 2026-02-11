@@ -1,129 +1,283 @@
-import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useRef } from 'react';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { fetchSessionDetail, formatDateTime, formatTime } from '../api/fetch';
+
+const API = '/api';
+function authHeaders() {
+  const t = localStorage.getItem('access_token');
+  return { 'Content-Type': 'application/json', ...(t && { Authorization: `Bearer ${t}` }) };
+}
+
+function SummaryCard({ session, review, onGenerate, generating }) {
+  const hasSummary = review?.generated;
+  const s = review?.summary || {};
+  const speakerSet = new Set((session.utterances || []).map(u => u.speaker));
+  return (
+    <div className="review-summary-card">
+      <div className="review-summary-stats">
+        <div className="stat-item">
+          <span className="stat-val">{session.duration_seconds ? formatTime(session.duration_seconds) : '—'}</span>
+          <span className="stat-label">时长</span>
+        </div>
+        <div className="stat-item">
+          <span className="stat-val">{speakerSet.size}</span>
+          <span className="stat-label">说话人</span>
+        </div>
+        <div className="stat-item">
+          <span className="stat-val" style={{ color: session.harmful_count > 0 ? '#ff4d4f' : '#52c41a' }}>
+            {session.harmful_count}
+          </span>
+          <span className="stat-label">风险片段</span>
+        </div>
+        {hasSummary && s.top_category && (
+          <div className="stat-item">
+            <span className="stat-val" style={{ fontSize: 14 }}>{s.top_category}</span>
+            <span className="stat-label">主要类别</span>
+          </div>
+        )}
+        {hasSummary && s.max_severity > 0 && (
+          <div className="stat-item">
+            <span className="stat-val" style={{ color: s.max_severity >= 4 ? '#ff4d4f' : '#faad14' }}>
+              {'★'.repeat(s.max_severity)}{'☆'.repeat(5 - s.max_severity)}
+            </span>
+            <span className="stat-label">最高严重度</span>
+          </div>
+        )}
+      </div>
+      {hasSummary && s.text && <div className="review-summary-text">💬 {s.text}</div>}
+      {!hasSummary && (
+        <button className="generate-btn" onClick={onGenerate} disabled={generating}>
+          {generating ? '⏳ 生成中...' : '✨ 生成 AI 复盘摘要'}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function HighlightsPanel({ highlights, utterances, analyses, onScrollTo }) {
+  if (!highlights?.length) return null;
+  const uttMap = Object.fromEntries((utterances || []).map(u => [u.id, u]));
+  return (
+    <div className="review-highlights">
+      <h3 className="review-section-title">⚡ 关键片段</h3>
+      {highlights.map((h, i) => {
+        const utt = uttMap[h.utterance_id];
+        const ana = analyses?.[h.utterance_id];
+        if (!utt) return null;
+        return (
+          <div key={h.utterance_id} className="highlight-item" onClick={() => onScrollTo(h.utterance_id)}>
+            <span className="highlight-rank">#{h.rank || i + 1}</span>
+            <div className="highlight-body">
+              <div className="highlight-text">"{utt.text}"</div>
+              <div className="highlight-meta">
+                {h.reason && <span className="highlight-reason">{h.reason}</span>}
+                {ana?.suggestion && (
+                  <span className="highlight-suggestion" title="点击复制"
+                    onClick={e => { e.stopPropagation(); navigator.clipboard.writeText(ana.suggestion).catch(()=>{}); }}>
+                    💡 {ana.suggestion}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function UtteranceRow({ utt, analysis, feedback, highlighted, onFeedbackChange, onGenerateSuggestion }) {
+  const [showNote, setShowNote] = useState(false);
+  const [noteText, setNoteText] = useState(feedback?.note || '');
+  const [showAnalysis, setShowAnalysis] = useState(false);
+  const [genLoading, setGenLoading] = useState(false);
+
+  useEffect(() => { setNoteText(feedback?.note || ''); }, [feedback?.note]);
+
+  const toggleFeedback = (field) => onFeedbackChange(utt.id, { [field]: !feedback?.[field] });
+  const saveNote = async () => { await onFeedbackChange(utt.id, { note: noteText }); setShowNote(false); };
+  const handleGenSuggestion = async () => { setGenLoading(true); await onGenerateSuggestion(utt.id); setGenLoading(false); };
+  const sevColor = (s) => s >= 4 ? '#ff4d4f' : s >= 2 ? '#faad14' : '#52c41a';
+
+  return (
+    <div id={`utt-${utt.id}`}
+      className={`utterance-row speaker-${utt.speaker}${utt.harmful_flag ? ' harmful' : ''}${highlighted ? ' utt-highlighted' : ''}`}
+    >
+      <div className="utt-header">
+        <span className="utt-speaker">{utt.speaker === 'A' ? '👨‍👩‍👧 家长' : '👦 孩子'}</span>
+        <span className="utt-time">[{formatTime(utt.start)}]</span>
+        {utt.harmful_flag && <span className="utt-harmful-badge">⚠ 有害</span>}
+        {feedback?.is_false_positive && <span className="utt-fp-badge">✓ 误报</span>}
+        {feedback?.is_starred && <span className="utt-star-badge">★</span>}
+      </div>
+      <div className="utt-text">{utt.text}</div>
+
+      {utt.harmful_flag && analysis && (
+        <div className="utt-analysis">
+          {!showAnalysis ? (
+            <button className="utt-link-btn" onClick={() => setShowAnalysis(true)}>查看解释 ▸</button>
+          ) : (
+            <div className="analysis-panel">
+              <button className="utt-link-btn" onClick={() => setShowAnalysis(false)}>收起 ▴</button>
+              <div className="analysis-row">
+                <span style={{ color: sevColor(analysis.severity) }}>
+                  {'★'.repeat(Math.max(0,analysis.severity))}{'☆'.repeat(Math.max(0,5-analysis.severity))}
+                </span>
+                <span className="analysis-category">{analysis.category}</span>
+              </div>
+              {analysis.explanation && <div className="analysis-explanation">{analysis.explanation}</div>}
+              {analysis.suggestion ? (
+                <div className="analysis-suggestion">
+                  💡 <strong>替代：</strong>{analysis.suggestion}
+                  <button className="copy-btn" onClick={() => navigator.clipboard.writeText(analysis.suggestion).catch(()=>{})}>复制</button>
+                </div>
+              ) : (
+                <button className="generate-btn-small" onClick={handleGenSuggestion} disabled={genLoading}>
+                  {genLoading ? '生成中...' : '生成替代说法'}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="utt-feedback-bar">
+        <button className={`fb-btn${feedback?.is_false_positive ? ' active' : ''}`} onClick={() => toggleFeedback('is_false_positive')}>
+          {feedback?.is_false_positive ? '✓误报' : '误报?'}
+        </button>
+        <button className={`fb-btn${feedback?.is_flagged ? ' active flagged' : ''}`} onClick={() => toggleFeedback('is_flagged')}>
+          {feedback?.is_flagged ? '🚩已标记' : '🚩标记'}
+        </button>
+        <button className={`fb-btn${feedback?.is_starred ? ' active starred' : ''}`} onClick={() => toggleFeedback('is_starred')}>
+          {feedback?.is_starred ? '★收藏' : '☆收藏'}
+        </button>
+        <button className={`fb-btn${showNote ? ' active' : ''}`} onClick={() => setShowNote(!showNote)}>
+          📝{feedback?.note ? '有笔记' : '笔记'}
+        </button>
+      </div>
+
+      {showNote && (
+        <div className="note-editor">
+          <textarea value={noteText} onChange={e => setNoteText(e.target.value)} placeholder="添加笔记..." rows={2} />
+          <div className="note-actions">
+            <button className="upload-button" style={{ padding:'4px 12px',fontSize:13 }} onClick={saveNote}>保存</button>
+            <button className="back-button" style={{ padding:'4px 12px',fontSize:13 }} onClick={() => setShowNote(false)}>取消</button>
+          </div>
+          {feedback?.note && <div className="note-existing">当前笔记：{feedback.note}</div>}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function SessionDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const [session, setSession] = useState(null);
+  const [review, setReview] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [generating, setGenerating] = useState(false);
+  const [highlightedUtt, setHighlightedUtt] = useState(null);
+  const hlTimer = useRef(null);
+  const jumpToUtt = new URLSearchParams(location.search).get('utt');
 
-  useEffect(() => {
-    loadSessionDetail();
-  }, [id]);
+  useEffect(() => { loadAll(); }, [id]);
+  useEffect(() => { if (jumpToUtt && session) setTimeout(() => scrollToUtt(jumpToUtt), 400); }, [jumpToUtt, session]);
 
-  const loadSessionDetail = async () => {
+  const fetchReview = async (sid) => {
+    const res = await fetch(`${API}/sessions/${sid}/review`, { headers: authHeaders() });
+    if (!res.ok) return { generated: false, summary: {}, highlights: [], analyses: {}, feedbacks: {} };
+    return res.json();
+  };
+
+  const loadAll = async () => {
     try {
       setLoading(true);
-      const data = await fetchSessionDetail(id);
-      setSession(data);
-      setError(null);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
+      const [sessionData, reviewData] = await Promise.all([fetchSessionDetail(id), fetchReview(id)]);
+      setSession(sessionData);
+      setReview(reviewData);
+    } catch (err) { setError(err.message); }
+    finally { setLoading(false); }
+  };
+
+  const handleGenerate = async () => {
+    setGenerating(true);
+    try {
+      const res = await fetch(`${API}/sessions/${id}/generate`, { method: 'POST', headers: authHeaders() });
+      if (!res.ok) throw new Error('生成失败');
+      setReview(await fetchReview(id));
+    } catch (e) { alert(e.message); }
+    finally { setGenerating(false); }
+  };
+
+  const scrollToUtt = (uttId) => {
+    const el = document.getElementById(`utt-${uttId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedUtt(uttId);
+      if (hlTimer.current) clearTimeout(hlTimer.current);
+      hlTimer.current = setTimeout(() => setHighlightedUtt(null), 3000);
     }
   };
 
-  const getSpeakerLabel = (speaker) => {
-    return speaker === 'A' ? '家长' : '孩子';
+  const handleFeedbackChange = async (uttId, patch) => {
+    await fetch(`${API}/utterances/${uttId}/feedback`, { method: 'POST', headers: authHeaders(), body: JSON.stringify(patch) });
+    setReview(await fetchReview(id));
   };
 
-  if (loading) {
-    return (
-      <div className="container">
-        <div className="loading">加载中...</div>
-      </div>
-    );
-  }
+  const handleGenerateSuggestion = async (uttId) => {
+    const res = await fetch(`${API}/utterances/${uttId}/suggestion`, { method: 'POST', headers: authHeaders() });
+    if (!res.ok) { alert('生成失败'); return; }
+    setReview(await fetchReview(id));
+  };
 
-  if (error) {
-    return (
-      <div className="container">
-        <button className="back-button" onClick={() => navigate('/sessions')}>
-          返回列表
-        </button>
-        <div className="error">错误: {error}</div>
-      </div>
-    );
-  }
+  if (loading) return <div className="container"><div className="loading">加载中...</div></div>;
+  if (error) return <div className="container"><button className="back-button" onClick={() => navigate('/sessions')}>返回</button><div className="error">错误: {error}</div></div>;
+  if (!session) return <div className="container"><div className="empty">会话未找到</div></div>;
 
-  if (!session) {
-    return (
-      <div className="container">
-        <div className="empty">会话未找到</div>
-      </div>
-    );
-  }
+  const analyses = review?.analyses || {};
+  const feedbacks = review?.feedbacks || {};
 
   return (
     <div className="container">
-      <button className="back-button" onClick={() => navigate('/sessions')}>
-        ← 返回列表
-      </button>
-
+      <button className="back-button" onClick={() => navigate('/sessions')}>← 返回列表</button>
       <div className="detail-container">
-        <h1>会话详情</h1>
-
-        <div className="session-info">
-          <div className="info-row">
-            <span className="info-label">会话 ID:</span>
-            <span>{session.session_id}</span>
-          </div>
-          <div className="info-row">
-            <span className="info-label">设备 ID:</span>
+        <div className="detail-header-row">
+          <h1>会话复盘</h1>
+          <div className="detail-meta">
             <span>{session.device_id}</span>
-          </div>
-          <div className="info-row">
-            <span className="info-label">开始时间:</span>
             <span>{formatDateTime(session.start_time)}</span>
-          </div>
-          {session.end_time && (
-            <div className="info-row">
-              <span className="info-label">结束时间:</span>
-              <span>{formatDateTime(session.end_time)}</span>
-            </div>
-          )}
-          {session.duration_seconds && (
-            <div className="info-row">
-              <span className="info-label">时长:</span>
-              <span>{formatTime(session.duration_seconds)}</span>
-            </div>
-          )}
-          <div className="info-row">
-            <span className="info-label">有害语句数量:</span>
-            <span style={{ color: session.harmful_count > 0 ? '#cf1322' : '#52c41a' }}>
-              {session.harmful_count}
-            </span>
           </div>
         </div>
 
-        <div className="utterances-list">
-          <h2 className="utterances-title">对话内容</h2>
+        <SummaryCard session={session} review={review} onGenerate={handleGenerate} generating={generating} />
 
-          {!session.utterances || session.utterances.length === 0 ? (
+        {session.audio_url && (
+          <div className="audio-player-wrap">
+            <audio controls src={session.audio_url} style={{ width: '100%' }} />
+          </div>
+        )}
+
+        {review?.highlights?.length > 0 && (
+          <HighlightsPanel highlights={review.highlights} utterances={session.utterances} analyses={analyses} onScrollTo={scrollToUtt} />
+        )}
+
+        <div className="utterances-list">
+          <div className="utterances-title-row">
+            <h2 className="utterances-title">对话内容</h2>
+            <span className="utterances-count">
+              共 {session.utterances?.length || 0} 条{session.harmful_count > 0 && `，${session.harmful_count} 条风险`}
+            </span>
+          </div>
+          {!session.utterances?.length ? (
             <div className="empty">暂无对话记录</div>
           ) : (
-            session.utterances.map((utterance) => (
-              <div
-                key={utterance.id}
-                className={`utterance speaker-${utterance.speaker}${
-                  utterance.harmful_flag ? ' harmful' : ''
-                }`}
-              >
-                <div className="utterance-time">
-                  [{formatTime(utterance.start)}]
-                </div>
-                <div className="utterance-content">
-                  <div className="utterance-speaker">
-                    {getSpeakerLabel(utterance.speaker)}
-                    {utterance.speaker}
-                    {utterance.harmful_flag && ' ⚠️'}
-                  </div>
-                  <div className="utterance-text">{utterance.text}</div>
-                </div>
-              </div>
+            session.utterances.map(utt => (
+              <UtteranceRow key={utt.id} utt={utt} analysis={analyses[utt.id]} feedback={feedbacks[utt.id]}
+                highlighted={highlightedUtt === utt.id} onFeedbackChange={handleFeedbackChange}
+                onGenerateSuggestion={handleGenerateSuggestion} />
             ))
           )}
         </div>

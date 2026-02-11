@@ -216,6 +216,9 @@ async def _ws_ingest_raw(
         "message": "receiving (raw mode)",
     })
 
+    # Lazy import to avoid circular dependency
+    from api.ws_realtime_routes import forward_audio_to_asr
+
     try:
         while True:
             data = await websocket.receive_bytes()
@@ -224,10 +227,13 @@ async def _ws_ingest_raw(
             status["received_bytes"] += len(data)
             status["chunks"] += 1
             status["expected_next_index"] += 1
-            # Broadcast to live listeners
+            # Broadcast to live listeners (audio)
             if device_id:
                 await _broadcast_to_device_listeners(device_id, data)
-            # Async disk write, no await needed for throughput
+            # Forward to realtime ASR bridge (subtitles, if any subscriber)
+            if device_id:
+                await forward_audio_to_asr(device_id, data)
+            # Async disk write
             await asyncio.to_thread(_append_pcm_chunk, pcm_path, data)
 
     except WebSocketDisconnect:

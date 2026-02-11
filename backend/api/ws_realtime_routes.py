@@ -30,6 +30,18 @@ router = APIRouter()
 # 存储活跃的 WebSocket 会话
 active_sessions: Dict[str, Dict[str, Any]] = {}
 
+# ── Realtime ASR Bridge (供 /ws/ingest/pcm?raw=1 调用) ──────────
+# device_id → { asr_client, subscribers: set, reader_task, session_id, ... }
+_asr_bridges: Dict[str, Dict[str, Any]] = {}
+
+
+async def forward_audio_to_asr(device_id: str, data: bytes) -> None:
+    """Called from ws_ingest_routes._ws_ingest_raw to pipe audio to realtime ASR.
+    If no bridge exists for this device (no web subscriber), this is a no-op."""
+    bridge = _asr_bridges.get(device_id)
+    if bridge and bridge.get("asr_client") and bridge["asr_client"].is_connected:
+        await bridge["asr_client"].send_audio(data)
+
 
 def _verify_device_token(device_token: Optional[str]) -> bool:
     """验证设备 token"""
@@ -342,3 +354,197 @@ async def get_active_sessions():
             for state in active_sessions.values()
         ]
     }
+
+
+# ── /subscribe endpoint: web client subscribes to realtime ASR for a device ──
+
+async def _broadcast_to_asr_subscribers(device_id: str, msg: dict) -> None:
+    """Send a JSON message to all ASR subscribers for a device."""
+    bridge = _asr_bridges.get(device_id)
+    if not bridge:
+        return
+    dead = []
+    for ws in bridge["subscribers"]:
+        try:
+            await ws.send_json(msg)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        bridge["subscribers"].discard(ws)
+
+
+async def _asr_reader_loop(device_id: str) -> None:
+    """Background task: read ASR results from Tencent and broadcast to subscribers."""
+    bridge = _asr_bridges.get(device_id)
+    if not bridge:
+        return
+    asr_client = bridge["asr_client"]
+    try:
+        while asr_client.is_connected and device_id in _asr_bridges:
+            result = await asr_client.get_text()
+            if result is None:
+                await asyncio.sleep(0.05)
+                continue
+
+            text = result["text"]
+            is_final = result["is_final"]
+
+            # ASR result message
+            msg = {
+                "type": "asr",
+                "text": text,
+                "is_final": is_final,
+                "start": result.get("start", 0),
+                "end": result.get("end", 0),
+                "device_id": device_id,
+                "session_id": bridge["session_id"],
+                "timestamp": datetime.utcnow().timestamp(),
+            }
+            await _broadcast_to_asr_subscribers(device_id, msg)
+            logger.info(f"[ASR-Bridge] {device_id}: '{text}' (final={is_final})")
+
+            # Harmful detection (keyword-only for speed)
+            is_harmful_flag, harmful_details = await is_harmful_advanced(text, use_llm=False)
+            if is_harmful_flag:
+                bridge["harmful_count"] += 1
+                alert = {
+                    "type": "harmful_alert",
+                    "text": text,
+                    "severity": harmful_details.get("severity", 3),
+                    "category": harmful_details.get("category", ""),
+                    "keywords": harmful_details.get("keywords", []),
+                    "explanation": f"检测到有害关键词: {', '.join(harmful_details.get('keywords', []))}",
+                    "device_id": device_id,
+                    "session_id": bridge["session_id"],
+                    "timestamp": datetime.utcnow().timestamp(),
+                }
+                await _broadcast_to_asr_subscribers(device_id, alert)
+
+            # Save final utterances to DB
+            if is_final and text.strip():
+                utt = {
+                    "session_id": bridge["session_id"],
+                    "text": text,
+                    "start_time": result.get("start", 0),
+                    "end_time": result.get("end", 0),
+                    "harmful_flag": is_harmful_flag,
+                    "harmful_keywords": ",".join(harmful_details.get("keywords", [])) if is_harmful_flag else None,
+                }
+                bridge["utterances"].append(utt)
+                asyncio.create_task(_save_utterance_to_db(utt))
+
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:
+        logger.error(f"[ASR-Bridge] Reader loop error for {device_id}: {e}", exc_info=True)
+
+
+async def _start_asr_bridge(device_id: str) -> dict:
+    """Create a TencentRealtimeASR session and start the reader task."""
+    session_id = f"rt_{device_id}_{int(datetime.utcnow().timestamp() * 1000)}"
+    asr_client = TencentRealtimeASR()
+    await asr_client.connect(voice_id=session_id)
+
+    bridge = {
+        "asr_client": asr_client,
+        "subscribers": set(),
+        "session_id": session_id,
+        "device_id": device_id,
+        "start_time": datetime.utcnow(),
+        "utterances": [],
+        "harmful_count": 0,
+        "reader_task": None,
+    }
+    _asr_bridges[device_id] = bridge
+    bridge["reader_task"] = asyncio.create_task(_asr_reader_loop(device_id))
+    logger.info(f"[ASR-Bridge] Started for device {device_id}, session {session_id}")
+    return bridge
+
+
+async def _stop_asr_bridge(device_id: str) -> None:
+    """Tear down ASR bridge: cancel reader, disconnect ASR, save session."""
+    bridge = _asr_bridges.pop(device_id, None)
+    if not bridge:
+        return
+    logger.info(f"[ASR-Bridge] Stopping for device {device_id}, session {bridge['session_id']}")
+
+    if bridge.get("reader_task"):
+        bridge["reader_task"].cancel()
+
+    asr_client = bridge.get("asr_client")
+    if asr_client and asr_client.is_connected:
+        try:
+            await asr_client.disconnect()
+        except Exception:
+            pass
+
+    # Save session to DB
+    await _save_session_to_db({
+        "session_id": bridge["session_id"],
+        "device_id": device_id,
+        "start_time": bridge["start_time"],
+        "utterances": bridge["utterances"],
+        "harmful_count": bridge["harmful_count"],
+    })
+
+
+@router.websocket("/subscribe")
+async def ws_realtime_subscribe(
+    websocket: WebSocket,
+    device_id: str = Query(...),
+):
+    """
+    Web 端订阅某设备的实时 ASR 字幕。
+
+    - 第一个订阅者到来时自动创建 TencentRealtimeASR 会话
+    - 音频由 /ws/ingest/pcm?raw=1 的 forward_audio_to_asr() 注入
+    - 最后一个订阅者离开时自动拆除 ASR 会话
+
+    推送消息格式:
+      {type:"asr", text, is_final, start, end, device_id, session_id, timestamp}
+      {type:"harmful_alert", text, severity, category, keywords, explanation, ...}
+      {type:"status", message, session_id}
+    """
+    await websocket.accept()
+    logger.info(f"[ASR-Subscribe] Web client subscribing to device {device_id}")
+
+    # Create bridge if first subscriber
+    bridge = _asr_bridges.get(device_id)
+    if not bridge:
+        try:
+            bridge = await _start_asr_bridge(device_id)
+        except Exception as e:
+            logger.error(f"[ASR-Subscribe] Failed to start ASR for {device_id}: {e}")
+            await websocket.send_json({
+                "type": "error",
+                "message": f"ASR连接失败: {str(e)}"
+            })
+            try:
+                await websocket.close(code=1011, reason="ASR connection failed")
+            except Exception:
+                pass
+            return
+
+    bridge["subscribers"].add(websocket)
+    await websocket.send_json({
+        "type": "status",
+        "message": "实时字幕已连接",
+        "session_id": bridge["session_id"],
+        "device_id": device_id,
+        "timestamp": datetime.utcnow().timestamp(),
+    })
+
+    try:
+        # Keep alive — wait for client disconnect
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        logger.info(f"[ASR-Subscribe] Web client disconnected from device {device_id}")
+    except Exception:
+        pass
+    finally:
+        if device_id in _asr_bridges:
+            _asr_bridges[device_id]["subscribers"].discard(websocket)
+            # Last subscriber → tear down bridge
+            if not _asr_bridges[device_id]["subscribers"]:
+                await _stop_asr_bridge(device_id)

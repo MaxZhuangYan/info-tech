@@ -5,6 +5,7 @@ import logging
 import os
 
 from models import create_db_and_tables
+from models.db import run_migrations
 from api import router
 from api.auth_routes import router as auth_router
 from api.upload_routes import router as upload_router
@@ -33,6 +34,7 @@ async def lifespan(app: FastAPI):
 
     # Create database tables
     create_db_and_tables()
+    run_migrations()
     logger.info("Database initialized")
 
     # Create audio storage directory

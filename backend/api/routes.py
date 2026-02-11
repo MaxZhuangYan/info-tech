@@ -1,10 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlmodel import Session as DBSession, select
-from typing import List
-from models import Session, Utterance, get_session
+from typing import List, Optional
+from models import Session, Utterance, Device, get_session
+from models.user_model import User
 from pydantic import BaseModel
 from datetime import datetime
 from offline.cos_uploader import COSUploader
+from api.auth import get_current_user
 from config import settings
 import os
 
@@ -54,24 +57,24 @@ class SessionDetailResponse(SessionResponse):
 async def get_sessions(
     request: Request,
     db: DBSession = Depends(get_session),
+    user: User = Depends(get_current_user),
     device_id: str | None = None,
     has_harmful: bool | None = None,
     limit: int = 100,
     offset: int = 0,
 ):
     """
-    Get list of sessions with optional filters
-
-    Args:
-        device_id: Filter by device ID (e.g., "esp32", "web_upload")
-        has_harmful: Filter by harmful content (true/false)
-        limit: Maximum number of results (default 100)
-        offset: Number of results to skip (default 0)
-
-    Returns:
-        List of sessions with metadata
+    Get list of sessions with optional filters.
+    Non-admin users only see sessions from their bound devices.
     """
     statement = select(Session).order_by(Session.start_time.desc())
+
+    # Non-admin: only show sessions from user's bound devices
+    if not user.is_admin:
+        user_device_ids = [
+            d.device_id for d in db.exec(select(Device).where(Device.user_id == user.id)).all()
+        ]
+        statement = statement.where(Session.device_id.in_(user_device_ids))
 
     # Apply filters
     if device_id:
@@ -124,20 +127,25 @@ async def get_sessions(
 
 
 @router.get("/sessions/{session_id}", response_model=SessionDetailResponse)
-async def get_session_detail(session_id: str, request: Request, db: DBSession = Depends(get_session)):
-    """
-    Get detailed information for a specific session
-
-    Args:
-        session_id: Session identifier
-
-    Returns:
-        Session details with all utterances
-    """
+async def get_session_detail(
+    session_id: str,
+    request: Request,
+    db: DBSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+):
+    """Get detailed information for a specific session"""
     # Get session
     session = db.get(Session, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
+
+    # Non-admin: verify session belongs to user's device
+    if not user.is_admin:
+        user_device_ids = [
+            d.device_id for d in db.exec(select(Device).where(Device.user_id == user.id)).all()
+        ]
+        if session.device_id not in user_device_ids:
+            raise HTTPException(status_code=403, detail="无权查看该会话")
 
     # Get utterances
     statement = select(Utterance).where(
@@ -194,34 +202,34 @@ async def get_session_detail(session_id: str, request: Request, db: DBSession = 
 @router.get("/utterances", response_model=List[UtteranceResponse])
 async def get_utterances(
     db: DBSession = Depends(get_session),
+    user: User = Depends(get_current_user),
     session_id: str | None = None,
     device_id: str | None = None,
     harmful: bool | None = None,
     limit: int = 100,
     offset: int = 0,
 ):
-    """
-    Get list of utterances with optional filters (across all sessions)
-
-    Args:
-        session_id: Filter by specific session ID
-        device_id: Filter by device ID (queries sessions first)
-        harmful: Filter by harmful flag (true/false)
-        limit: Maximum number of results (default 100)
-        offset: Number of results to skip (default 0)
-
-    Returns:
-        List of utterances matching the filters
-    """
+    """Get list of utterances. Non-admin users only see their devices' data."""
     statement = select(Utterance).order_by(Utterance.session_id, Utterance.start)
+
+    # Non-admin: restrict to user's devices
+    if not user.is_admin:
+        user_device_ids = [
+            d.device_id for d in db.exec(select(Device).where(Device.user_id == user.id)).all()
+        ]
+        statement = statement.join(Session).where(Session.device_id.in_(user_device_ids))
+    elif device_id:
+        # Admin with device_id filter still needs the join
+        statement = statement.join(Session)
 
     # Filter by session_id directly
     if session_id:
         statement = statement.where(Utterance.session_id == session_id)
 
-    # Filter by device_id (requires join with Session)
+    # Filter by device_id
     if device_id:
-        statement = statement.join(Session).where(Session.device_id == device_id)
+        if user.is_admin:
+            statement = statement.where(Session.device_id == device_id)
 
     # Filter by harmful flag
     if harmful is not None:

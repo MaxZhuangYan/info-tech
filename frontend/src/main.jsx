@@ -5,6 +5,7 @@ import SessionsList from './pages/SessionsList'
 import SessionDetail from './pages/SessionDetail'
 import AudioUpload from './pages/AudioUpload'
 import LiveListen from './pages/LiveListen'
+import DeviceManage from './pages/DeviceManage'
 import Login from './pages/Login'
 import Register from './pages/Register'
 import './index.css'
@@ -26,6 +27,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
         <Route path="/sessions/:id" element={<PrivateRoute><SessionDetail /></PrivateRoute>} />
         <Route path="/upload" element={<PrivateRoute><AudioUpload /></PrivateRoute>} />
         <Route path="/live" element={<PrivateRoute><LiveListen /></PrivateRoute>} />
+        <Route path="/devices" element={<PrivateRoute><DeviceManage /></PrivateRoute>} />
       </Routes>
     </BrowserRouter>
   </React.StrictMode>,

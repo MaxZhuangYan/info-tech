@@ -15,3 +15,4 @@ class Session(SQLModel, table=True):
     audio_path: Optional[str] = None
     harmful_count: int = Field(default=0)
     cos_key: Optional[str] = None
+    user_id: Optional[int] = Field(default=None, index=True)

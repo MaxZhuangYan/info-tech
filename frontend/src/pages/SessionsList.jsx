@@ -65,6 +65,12 @@ function SessionsList() {
         >
           实时监听
         </button>
+        <button
+          className="upload-button-main device-button"
+          onClick={() => navigate('/devices')}
+        >
+          设备管理
+        </button>
       </div>
 
       {sessions.length === 0 ? (

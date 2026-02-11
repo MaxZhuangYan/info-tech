@@ -1,0 +1,115 @@
+"""
+Device management API — bind / unbind / list devices for a user
+"""
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlmodel import Session as DBSession, select
+from pydantic import BaseModel
+from typing import Optional
+from datetime import datetime
+
+from models import Device, get_session
+from models.user_model import User
+from api.auth import get_current_user
+
+router = APIRouter()
+
+
+# ---------- request / response schemas ----------
+
+class DeviceCreateRequest(BaseModel):
+    device_id: str
+    name: str = ""
+
+
+class DeviceUpdateRequest(BaseModel):
+    name: str
+
+
+class DeviceResponse(BaseModel):
+    id: int
+    device_id: str
+    user_id: int
+    name: str
+    is_online: bool
+    last_seen: Optional[datetime]
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+# ---------- endpoints ----------
+
+@router.get("", response_model=list[DeviceResponse])
+async def list_devices(
+    user: User = Depends(get_current_user),
+    db: DBSession = Depends(get_session),
+):
+    """获取当前用户绑定的设备列表"""
+    statement = select(Device).where(Device.user_id == user.id).order_by(Device.created_at.desc())
+    devices = db.exec(statement).all()
+    return devices
+
+
+@router.post("", response_model=DeviceResponse, status_code=201)
+async def bind_device(
+    req: DeviceCreateRequest,
+    user: User = Depends(get_current_user),
+    db: DBSession = Depends(get_session),
+):
+    """绑定新设备到当前用户"""
+    # 检查 device_id 是否已被绑定
+    existing = db.exec(select(Device).where(Device.device_id == req.device_id)).first()
+    if existing:
+        if existing.user_id == user.id:
+            raise HTTPException(status_code=409, detail="该设备已绑定到你的账号")
+        raise HTTPException(status_code=409, detail="该设备已被其他用户绑定")
+
+    device = Device(
+        device_id=req.device_id,
+        user_id=user.id,
+        name=req.name,
+    )
+    db.add(device)
+    db.commit()
+    db.refresh(device)
+    return device
+
+
+@router.patch("/{device_id}", response_model=DeviceResponse)
+async def update_device(
+    device_id: str,
+    req: DeviceUpdateRequest,
+    user: User = Depends(get_current_user),
+    db: DBSession = Depends(get_session),
+):
+    """更新设备名称"""
+    device = db.exec(select(Device).where(Device.device_id == device_id)).first()
+    if not device:
+        raise HTTPException(status_code=404, detail="设备不存在")
+    if device.user_id != user.id:
+        raise HTTPException(status_code=403, detail="无权操作该设备")
+
+    device.name = req.name
+    db.add(device)
+    db.commit()
+    db.refresh(device)
+    return device
+
+
+@router.delete("/{device_id}", status_code=204)
+async def unbind_device(
+    device_id: str,
+    user: User = Depends(get_current_user),
+    db: DBSession = Depends(get_session),
+):
+    """解绑设备"""
+    device = db.exec(select(Device).where(Device.device_id == device_id)).first()
+    if not device:
+        raise HTTPException(status_code=404, detail="设备不存在")
+    if device.user_id != user.id:
+        raise HTTPException(status_code=403, detail="无权操作该设备")
+
+    db.delete(device)
+    db.commit()

@@ -11,9 +11,9 @@ import datetime as dt
 import struct
 import logging
 import json
-from sqlmodel import Session as DBSession
+from sqlmodel import Session as DBSession, select
 
-from models import Session as SessionModel, engine
+from models import Session as SessionModel, Device, engine
 from offline.offline_worker import OfflineProcessor
 from config import settings
 
@@ -85,7 +85,31 @@ def _verify_ws_device_token(device_token: Optional[str]) -> bool:
     return True  # 如果没有配置 token，默认允许
 
 
-def _process_audio_background_ws(session_id: str, wav_path: str, device_id: Optional[str]):
+def _lookup_device_owner(device_id: Optional[str]) -> Optional[int]:
+    """查找 device_id 绑定的 user_id，未绑定返回 None"""
+    if not device_id:
+        return None
+    with DBSession(engine) as db:
+        device = db.exec(select(Device).where(Device.device_id == device_id)).first()
+        if device:
+            return device.user_id
+    return None
+
+
+def _set_device_online(device_id: Optional[str], online: bool) -> None:
+    """更新设备在线状态和 last_seen"""
+    if not device_id:
+        return
+    with DBSession(engine) as db:
+        device = db.exec(select(Device).where(Device.device_id == device_id)).first()
+        if device:
+            device.is_online = online
+            device.last_seen = dt.datetime.utcnow()
+            db.add(device)
+            db.commit()
+
+
+def _process_audio_background_ws(session_id: str, wav_path: str, device_id: Optional[str], user_id: Optional[int] = None):
     """
     Background task for WebSocket - identical to HTTP version
     """
@@ -107,6 +131,7 @@ def _process_audio_background_ws(session_id: str, wav_path: str, device_id: Opti
                     end_time=now,
                     audio_path=wav_path,
                     harmful_count=harmful_count,
+                    user_id=user_id,
                 )
                 db.add(session)
             else:
@@ -115,6 +140,8 @@ def _process_audio_background_ws(session_id: str, wav_path: str, device_id: Opti
                 session.harmful_count = harmful_count
                 if device_id:
                     session.device_id = device_id
+                if user_id and not session.user_id:
+                    session.user_id = user_id
                 db.add(session)
             db.commit()
 
@@ -171,6 +198,10 @@ async def ws_ingest_pcm(
     # Accept connection
     await websocket.accept()
     logger.info(f"[WS] Connection accepted for session {session_id}, device {device_id}")
+
+    # Look up device owner and set online
+    owner_user_id = _lookup_device_owner(device_id)
+    _set_device_online(device_id, True)
 
     # Initialize session status
     pcm_path = INGEST_DIR / f"{session_id}.pcm"
@@ -296,24 +327,27 @@ async def ws_ingest_pcm(
                     _process_audio_background_ws,
                     session_id=session_id,
                     wav_path=str(wav_path),
-                    device_id=device_id
+                    device_id=device_id,
+                    user_id=owner_user_id,
                 ))
 
             asyncio.create_task(_finalize())
 
             # Close connection gracefully after final
+            _set_device_online(device_id, False)
             await websocket.close(code=1000, reason="Session completed")
             logger.info(f"[WS] Session {session_id} completed and closed")
             break
 
     except WebSocketDisconnect:
         logger.info(f"[WS] Client disconnected for session {session_id}")
-        # 断线处理：标记为未完成（可选：设置超时 finalize）
+        _set_device_online(device_id, False)
         if session_id in ws_ingest_status and ws_ingest_status[session_id]["status"] == "receiving":
             ws_ingest_status[session_id]["status"] = "disconnected"
             ws_ingest_status[session_id]["message"] = "client disconnected before final"
     except Exception as e:
         logger.error(f"[WS] Error in session {session_id}: {e}", exc_info=True)
+        _set_device_online(device_id, False)
         try:
             await websocket.send_text(json.dumps({
                 "ok": False,

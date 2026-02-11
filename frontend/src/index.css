@@ -611,6 +611,192 @@ body {
   transition: width 0.1s ease;
 }
 
+/* Device management styles */
+.device-button {
+  background-color: #722ed1 !important;
+}
+
+.device-button:hover {
+  background-color: #531dab !important;
+}
+
+.device-add-card,
+.device-list-card {
+  background-color: #fff;
+  border-radius: 8px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  padding: 20px;
+  margin-bottom: 20px;
+}
+
+.device-add-card h3,
+.device-list-card h3 {
+  font-size: 16px;
+  font-weight: 600;
+  margin-bottom: 16px;
+  color: #333;
+}
+
+.device-add-form {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.device-add-form input {
+  flex: 1;
+  min-width: 180px;
+  padding: 10px 14px;
+  border: 1px solid #d9d9d9;
+  border-radius: 6px;
+  font-size: 14px;
+}
+
+.device-add-form input:focus {
+  outline: none;
+  border-color: #722ed1;
+  box-shadow: 0 0 0 2px rgba(114, 46, 209, 0.1);
+}
+
+.device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.device-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid #f0f0f0;
+  border-radius: 6px;
+  transition: background-color 0.2s;
+}
+
+.device-item:hover {
+  background-color: #fafafa;
+}
+
+.device-status-dot-wrap {
+  flex-shrink: 0;
+}
+
+.device-status-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.device-status-dot.online {
+  background-color: #52c41a;
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
+.device-status-dot.offline {
+  background-color: #d9d9d9;
+}
+
+.device-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.device-row-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.device-name {
+  font-weight: 600;
+  font-size: 15px;
+  color: #333;
+}
+
+.device-id-tag {
+  font-size: 12px;
+  color: #999;
+  background-color: #f5f5f5;
+  padding: 1px 8px;
+  border-radius: 4px;
+  font-family: monospace;
+}
+
+.device-row-bottom {
+  display: flex;
+  gap: 16px;
+  font-size: 12px;
+  color: #999;
+}
+
+.device-online-text.online {
+  color: #52c41a;
+  font-weight: 500;
+}
+
+.device-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.device-edit-btn,
+.device-save-btn {
+  background-color: #1890ff;
+  color: white;
+  border: none;
+  padding: 4px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.device-edit-btn:hover,
+.device-save-btn:hover {
+  background-color: #096dd9;
+}
+
+.device-cancel-btn {
+  background: none;
+  border: 1px solid #d9d9d9;
+  padding: 4px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  color: #666;
+}
+
+.device-delete-btn {
+  background-color: #ff4d4f;
+  color: white;
+  border: none;
+  padding: 4px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.device-delete-btn:hover {
+  background-color: #cf1322;
+}
+
+.device-edit-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.device-edit-row input {
+  padding: 4px 10px;
+  border: 1px solid #d9d9d9;
+  border-radius: 4px;
+  font-size: 14px;
+  width: 160px;
+}
+
 /* Login page styles */
 .login-container {
   min-height: 100vh;

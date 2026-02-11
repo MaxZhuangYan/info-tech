@@ -52,13 +52,18 @@ def run_migrations():
 
         cur = conn.execute(f'PRAGMA table_info("{real_table}")')
         cols = [r[1] for r in cur.fetchall()]
-        if "cos_key" in cols:
-            logger.info("Migration: cos_key exists, skip")
-            return
+        if "cos_key" not in cols:
+            conn.execute(f'ALTER TABLE "{real_table}" ADD COLUMN cos_key TEXT')
+            conn.commit()
+            logger.info(f"Migration: added cos_key to {real_table}")
 
-        conn.execute(f'ALTER TABLE "{real_table}" ADD COLUMN cos_key TEXT')
-        conn.commit()
-        logger.info(f"Migration: added cos_key to {real_table}")
+        # Re-read columns for user_id migration
+        cur = conn.execute(f'PRAGMA table_info("{real_table}")')
+        cols = [r[1] for r in cur.fetchall()]
+        if "user_id" not in cols:
+            conn.execute(f'ALTER TABLE "{real_table}" ADD COLUMN user_id INTEGER')
+            conn.commit()
+            logger.info(f"Migration: added user_id to {real_table}")
     except Exception as e:
         logger.error(f"Migration failed: {e}", exc_info=True)
     finally:

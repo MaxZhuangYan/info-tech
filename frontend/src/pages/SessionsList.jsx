@@ -57,7 +57,13 @@ function SessionsList() {
           className="upload-button-main"
           onClick={() => navigate('/upload')}
         >
-          📤 上传音频文件
+          上传音频文件
+        </button>
+        <button
+          className="upload-button-main live-button"
+          onClick={() => navigate('/live')}
+        >
+          实时监听
         </button>
       </div>
 

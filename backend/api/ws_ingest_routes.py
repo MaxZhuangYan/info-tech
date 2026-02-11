@@ -21,6 +21,24 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# 旁听者 WebSocket 连接池: session_id → set of WebSocket
+ws_listeners: Dict[str, set] = {}
+
+
+async def _broadcast_to_listeners(session_id: str, pcm_payload: bytes) -> None:
+    """将 PCM 数据广播给该 session 的所有旁听者，单个失败不影响其他"""
+    listeners = ws_listeners.get(session_id)
+    if not listeners:
+        return
+    dead = []
+    for ws in listeners:
+        try:
+            await ws.send_bytes(pcm_payload)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        listeners.discard(ws)
+
 
 def _append_pcm_chunk(pcm_path: Path, payload: bytes) -> None:
     """Synchronous disk append — runs in thread pool so it doesn't block the event loop."""
@@ -227,6 +245,8 @@ async def ws_ingest_pcm(
                     "chunk_index": chunk_index,
                     "received_bytes": status["received_bytes"]
                 }))
+                # Broadcast to web listeners (after ACK, before disk write)
+                await _broadcast_to_listeners(session_id, pcm_payload)
                 # Async disk write after ACK
                 await asyncio.to_thread(_append_pcm_chunk, pcm_path, pcm_payload)
                 continue
@@ -253,6 +273,18 @@ async def ws_ingest_pcm(
                 "received_bytes": status["received_bytes"],
                 "chunks": status["chunks"]
             }))
+
+            # Broadcast final chunk + notify listeners session ended
+            await _broadcast_to_listeners(session_id, pcm_payload)
+            # Send JSON "end" signal to listeners
+            listeners = ws_listeners.get(session_id)
+            if listeners:
+                end_msg = json.dumps({"type": "end", "session_id": session_id})
+                for ws in list(listeners):
+                    try:
+                        await ws.send_text(end_msg)
+                    except Exception:
+                        pass
 
             # Async: write final chunk to disk, convert PCM→WAV, then trigger ASR
             async def _finalize():
@@ -300,3 +332,53 @@ async def ws_ingest_status_detail(session_id: str):
     if session_id not in ws_ingest_status:
         raise HTTPException(status_code=404, detail="Session not found")
     return ws_ingest_status[session_id]
+
+
+@router.get("/active")
+async def ws_ingest_active_sessions():
+    """返回当前正在接收数据的 session 列表（供前端实时监听页面轮询）"""
+    sessions = []
+    for sid, st in ws_ingest_status.items():
+        if st.get("status") == "receiving":
+            sessions.append({
+                "session_id": sid,
+                "chunks": st.get("chunks", 0),
+                "received_bytes": st.get("received_bytes", 0),
+                "listener_count": len(ws_listeners.get(sid, set())),
+            })
+    return {"active": sessions}
+
+
+@router.websocket("/listen")
+async def ws_listen(
+    websocket: WebSocket,
+    session_id: str = Query(...),
+):
+    """
+    旁听 WebSocket 端点 — 浏览器连接后实时接收指定 session 的 PCM 音频流
+
+    发送给浏览器的消息:
+    - binary: 原始 PCM payload (s16le, 16kHz, mono)
+    - text JSON: {"type":"end","session_id":"..."} 表示会话结束
+    """
+    await websocket.accept()
+    logger.info(f"[Listen] Browser connected to listen session {session_id}")
+
+    # 加入 listeners
+    if session_id not in ws_listeners:
+        ws_listeners[session_id] = set()
+    ws_listeners[session_id].add(websocket)
+
+    try:
+        # 保持连接，等待客户端断开或服务端关闭
+        while True:
+            # 客户端可以发 ping/text 来保持连接，我们忽略内容
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        logger.info(f"[Listen] Browser disconnected from session {session_id}")
+    except Exception as e:
+        logger.error(f"[Listen] Error in listen session {session_id}: {e}")
+    finally:
+        ws_listeners.get(session_id, set()).discard(websocket)
+        if session_id in ws_listeners and not ws_listeners[session_id]:
+            del ws_listeners[session_id]

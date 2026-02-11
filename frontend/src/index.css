@@ -412,6 +412,203 @@ body {
 
 .action-buttons {
   margin-bottom: 20px;
+  display: flex;
+  gap: 12px;
+}
+
+/* Live Listen page styles */
+.live-button {
+  background-color: #52c41a !important;
+}
+
+.live-button:hover {
+  background-color: #389e0d !important;
+}
+
+.live-layout {
+  display: flex;
+  gap: 20px;
+  min-height: 400px;
+}
+
+.live-sidebar {
+  width: 320px;
+  background-color: #fff;
+  border-radius: 8px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  padding: 16px;
+  flex-shrink: 0;
+}
+
+.live-section-title {
+  font-size: 16px;
+  font-weight: 600;
+  margin-bottom: 12px;
+  color: #333;
+}
+
+.live-empty {
+  text-align: center;
+  padding: 40px 16px;
+  color: #999;
+  font-size: 14px;
+}
+
+.live-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.live-device-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 0.2s;
+  border: 1px solid #f0f0f0;
+}
+
+.live-device-item:hover {
+  background-color: #f9f9f9;
+}
+
+.live-device-item.active {
+  background-color: #e6f7ff;
+  border-color: #1890ff;
+}
+
+.live-device-indicator {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background-color: #52c41a;
+  flex-shrink: 0;
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.live-device-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.live-device-id {
+  font-size: 13px;
+  font-weight: 600;
+  color: #333;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.live-device-meta {
+  font-size: 12px;
+  color: #999;
+}
+
+.live-listener-count {
+  font-size: 11px;
+  color: #1890ff;
+}
+
+.live-player {
+  flex: 1;
+  background-color: #fff;
+  border-radius: 8px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  padding: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.live-placeholder {
+  color: #999;
+  font-size: 16px;
+}
+
+.live-ended {
+  text-align: center;
+}
+
+.live-ended h3 {
+  font-size: 20px;
+  color: #333;
+  margin-bottom: 8px;
+}
+
+.live-ended p {
+  color: #666;
+  margin-bottom: 8px;
+}
+
+.live-playing {
+  width: 100%;
+}
+
+.live-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.live-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background-color: #d9d9d9;
+}
+
+.live-dot.active {
+  background-color: #ff4d4f;
+  animation: pulse 1s ease-in-out infinite;
+}
+
+.live-session-info {
+  background-color: #f9f9f9;
+  padding: 12px 16px;
+  border-radius: 6px;
+  margin-bottom: 16px;
+}
+
+.live-session-info p {
+  font-size: 13px;
+  color: #666;
+  margin: 4px 0;
+}
+
+.live-waveform {
+  width: 100%;
+  height: 120px;
+  border-radius: 6px;
+  margin-bottom: 12px;
+}
+
+.live-volume-bar {
+  width: 100%;
+  height: 8px;
+  background-color: #f0f0f0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.live-volume-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #52c41a, #faad14, #ff4d4f);
+  border-radius: 4px;
+  transition: width 0.1s ease;
 }
 
 /* Login page styles */

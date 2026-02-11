@@ -4,6 +4,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import SessionsList from './pages/SessionsList'
 import SessionDetail from './pages/SessionDetail'
 import AudioUpload from './pages/AudioUpload'
+import LiveListen from './pages/LiveListen'
 import Login from './pages/Login'
 import Register from './pages/Register'
 import './index.css'
@@ -24,6 +25,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
         <Route path="/sessions" element={<PrivateRoute><SessionsList /></PrivateRoute>} />
         <Route path="/sessions/:id" element={<PrivateRoute><SessionDetail /></PrivateRoute>} />
         <Route path="/upload" element={<PrivateRoute><AudioUpload /></PrivateRoute>} />
+        <Route path="/live" element={<PrivateRoute><LiveListen /></PrivateRoute>} />
       </Routes>
     </BrowserRouter>
   </React.StrictMode>,

@@ -115,7 +115,7 @@ def _lookup_device_owner(device_id: Optional[str]) -> Optional[int]:
 
 
 def _set_device_online(device_id: Optional[str], online: bool) -> None:
-    """更新设备在线状态和 last_seen"""
+    """更新设备在线状态和 last_seen；首次连接时自动创建设备记录"""
     if not device_id:
         return
     with DBSession(engine) as db:
@@ -125,6 +125,18 @@ def _set_device_online(device_id: Optional[str], online: bool) -> None:
             device.last_seen = dt.datetime.utcnow()
             db.add(device)
             db.commit()
+        elif online:
+            # Auto-create device record on first WS connect (user_id=None, unbound)
+            device = Device(
+                device_id=device_id,
+                user_id=None,
+                name="",
+                is_online=True,
+                last_seen=dt.datetime.utcnow(),
+            )
+            db.add(device)
+            db.commit()
+            logger.info(f"[Device] Auto-created device record: {device_id}")
 
 
 def _process_audio_background_ws(session_id: str, wav_path: str, device_id: Optional[str], user_id: Optional[int] = None):

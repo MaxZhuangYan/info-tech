@@ -29,7 +29,7 @@ class DeviceUpdateRequest(BaseModel):
 class DeviceResponse(BaseModel):
     id: int
     device_id: str
-    user_id: int
+    user_id: Optional[int]
     name: str
     is_online: bool
     last_seen: Optional[datetime]
@@ -46,8 +46,11 @@ async def list_devices(
     user: User = Depends(get_current_user),
     db: DBSession = Depends(get_session),
 ):
-    """获取当前用户绑定的设备列表"""
-    statement = select(Device).where(Device.user_id == user.id).order_by(Device.created_at.desc())
+    """获取当前用户绑定的设备列表（admin 可看全部含未绑定设备）"""
+    if getattr(user, 'is_admin', False):
+        statement = select(Device).order_by(Device.created_at.desc())
+    else:
+        statement = select(Device).where(Device.user_id == user.id).order_by(Device.created_at.desc())
     devices = db.exec(statement).all()
     return devices
 
@@ -59,9 +62,17 @@ async def bind_device(
     db: DBSession = Depends(get_session),
 ):
     """绑定新设备到当前用户"""
-    # 检查 device_id 是否已被绑定
+    # 检查 device_id 是否已存在
     existing = db.exec(select(Device).where(Device.device_id == req.device_id)).first()
     if existing:
+        if existing.user_id is None:
+            # Claim unbound auto-created device
+            existing.user_id = user.id
+            existing.name = req.name or existing.name
+            db.add(existing)
+            db.commit()
+            db.refresh(existing)
+            return existing
         if existing.user_id == user.id:
             raise HTTPException(status_code=409, detail="该设备已绑定到你的账号")
         raise HTTPException(status_code=409, detail="该设备已被其他用户绑定")
@@ -88,7 +99,7 @@ async def update_device(
     device = db.exec(select(Device).where(Device.device_id == device_id)).first()
     if not device:
         raise HTTPException(status_code=404, detail="设备不存在")
-    if device.user_id != user.id:
+    if device.user_id != user.id and not getattr(user, 'is_admin', False):
         raise HTTPException(status_code=403, detail="无权操作该设备")
 
     device.name = req.name
@@ -108,7 +119,7 @@ async def unbind_device(
     device = db.exec(select(Device).where(Device.device_id == device_id)).first()
     if not device:
         raise HTTPException(status_code=404, detail="设备不存在")
-    if device.user_id != user.id:
+    if device.user_id != user.id and not getattr(user, 'is_admin', False):
         raise HTTPException(status_code=403, detail="无权操作该设备")
 
     db.delete(device)

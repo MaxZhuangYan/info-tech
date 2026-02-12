@@ -10,7 +10,7 @@ class Device(SQLModel, table=True):
 
     id: Optional[int] = Field(default=None, primary_key=True)
     device_id: str = Field(unique=True, index=True)
-    user_id: int = Field(index=True, foreign_key="users.id")
+    user_id: Optional[int] = Field(default=None, index=True, foreign_key="users.id")
     name: str = Field(default="")
     is_online: bool = Field(default=False)
     last_seen: Optional[datetime] = None

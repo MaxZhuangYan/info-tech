@@ -390,6 +390,7 @@ async def _asr_reader_loop(device_id: str) -> None:
             is_final = result["is_final"]
 
             # ASR result message
+            now = datetime.utcnow()
             msg = {
                 "type": "asr",
                 "text": text,
@@ -398,7 +399,9 @@ async def _asr_reader_loop(device_id: str) -> None:
                 "end": result.get("end", 0),
                 "device_id": device_id,
                 "session_id": bridge["session_id"],
-                "timestamp": datetime.utcnow().timestamp(),
+                "speaker": None,  # 实时无法分离，离线 ASR 再写入
+                "ts_ms": int(now.timestamp() * 1000),
+                "timestamp": now.timestamp(),
             }
             await _broadcast_to_asr_subscribers(device_id, msg)
             logger.info(f"[ASR-Bridge] {device_id}: '{text}' (final={is_final})")

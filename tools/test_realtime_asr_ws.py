@@ -2,12 +2,13 @@
 """
 端到端测试：realtime ASR subscribe 链路
 用法：
-  python3 tools/test_realtime_asr_ws.py [--base ws://43.142.49.126:9000]
+  python3 tools/test_realtime_asr_ws.py [--base ws://43.142.49.126:9000] [--token TOKEN]
+  python3 tools/test_realtime_asr_ws.py --wav path/to/speech.wav --token TOKEN
 
 测试流程:
   1. 连接 /ws/realtime/subscribe?device_id=test_device  (订阅字幕)
   2. 连接 /ws/ingest/pcm?raw=1&device_id=test_device    (模拟设备推流)
-  3. 发送 3 秒 16kHz s16le PCM 正弦波
+  3. 发送 PCM 音频 (WAV文件或生成的正弦波)
   4. 打印收到的 ASR 消息
   5. 关闭设备连接，触发 finalize
 """
@@ -17,6 +18,7 @@ import json
 import struct
 import math
 import time
+import wave
 import argparse
 import sys
 
@@ -52,16 +54,74 @@ def generate_pcm_frames(duration_sec: float, freq: float = 440.0):
     return frames
 
 
-async def run_test(base_url: str):
+def load_wav_frames(wav_path: str):
+    """Load a WAV file and split into 640-byte PCM frames (20ms @ 16kHz s16le mono)."""
+    with wave.open(wav_path, 'rb') as wf:
+        ch = wf.getnchannels()
+        rate = wf.getframerate()
+        sw = wf.getsampwidth()
+        n_frames = wf.getnframes()
+        raw = wf.readframes(n_frames)
+
+    print(f"  WAV: {wav_path}")
+    print(f"  Channels={ch}, Rate={rate}, SampleWidth={sw}, Duration={n_frames/rate:.1f}s")
+
+    # Convert to 16kHz mono s16le if needed
+    if sw != 2:
+        print(f"  ERROR: Only 16-bit WAV supported (got {sw*8}-bit)")
+        sys.exit(1)
+
+    # If stereo, take left channel
+    if ch == 2:
+        mono = bytearray()
+        for i in range(0, len(raw), 4):
+            mono += raw[i:i+2]
+        raw = bytes(mono)
+
+    # Simple resample if rate != 16000 (nearest-neighbor)
+    if rate != 16000:
+        samples = struct.unpack(f'<{len(raw)//2}h', raw)
+        ratio = rate / 16000
+        new_len = int(len(samples) / ratio)
+        resampled = []
+        for i in range(new_len):
+            idx = min(int(i * ratio), len(samples) - 1)
+            resampled.append(samples[idx])
+        raw = struct.pack(f'<{len(resampled)}h', *resampled)
+
+    # Split into frames
+    frames = []
+    for i in range(0, len(raw), FRAME_BYTES):
+        chunk = raw[i:i+FRAME_BYTES]
+        if len(chunk) < FRAME_BYTES:
+            chunk += b'\x00' * (FRAME_BYTES - len(chunk))
+        frames.append(chunk)
+
+    return frames, len(raw) / (SAMPLE_RATE * 2)
+
+
+async def run_test(base_url: str, token: str = "", wav_path: str = ""):
     ws_base = base_url.replace('http://', 'ws://').replace('https://', 'wss://').rstrip('/')
 
     subscribe_url = f"{ws_base}/ws/realtime/subscribe?device_id={DEVICE_ID}"
     ingest_url = f"{ws_base}/ws/ingest/pcm?raw=1&device_id={DEVICE_ID}"
+    if token:
+        ingest_url += f"&device_token={token}"
 
     print(f"[TEST] Base URL: {ws_base}")
     print(f"[TEST] Subscribe: {subscribe_url}")
     print(f"[TEST] Ingest:    {ingest_url}")
     print()
+
+    # Prepare audio frames
+    if wav_path:
+        print("[0/4] Loading WAV file...")
+        frames, audio_dur = load_wav_frames(wav_path)
+        audio_desc = f"{len(frames)} frames ({audio_dur:.1f}s from WAV)"
+    else:
+        frames = generate_pcm_frames(DURATION_SEC, freq=440)
+        audio_dur = DURATION_SEC
+        audio_desc = f"{len(frames)} frames ({DURATION_SEC}s of 440Hz sine)"
 
     asr_messages = []
     first_asr_time = None
@@ -100,8 +160,7 @@ async def run_test(base_url: str):
         return False
 
     # ── Step 3: Send PCM frames ──
-    frames = generate_pcm_frames(DURATION_SEC, freq=440)
-    print(f"[3/4] Sending {len(frames)} frames ({DURATION_SEC}s of 440Hz sine)...")
+    print(f"[3/4] Sending {audio_desc}...")
     send_start = time.time()
 
     async def send_audio():
@@ -109,7 +168,7 @@ async def run_test(base_url: str):
             await dev_ws.send(frame)
             await asyncio.sleep(0.02)  # ~realtime 20ms/frame
         print(f"  Done sending ({time.time() - send_start:.1f}s)")
-        await asyncio.sleep(1)  # let ASR process
+        await asyncio.sleep(2)  # let ASR process remaining audio
         await dev_ws.close()
         print("  Device disconnected (triggers finalize)")
 
@@ -133,6 +192,8 @@ async def run_test(base_url: str):
                 elif msg.get("type") == "error":
                     print(f"  [{elapsed:.1f}s] [ERROR] {msg.get('message', '')}")
                     break
+                else:
+                    print(f"  [{elapsed:.1f}s] [OTHER] {msg}")
         except asyncio.TimeoutError:
             print("  (timeout waiting for more ASR results)")
         except websockets.exceptions.ConnectionClosed:
@@ -154,6 +215,7 @@ async def run_test(base_url: str):
     print("=" * 50)
     total_elapsed = time.time() - test_start
     print(f"Total duration:       {total_elapsed:.1f}s")
+    print(f"Audio source:         {'WAV: ' + wav_path if wav_path else '440Hz sine wave'}")
     print(f"ASR messages received: {len(asr_messages)}")
     if first_asr_time is not None:
         print(f"First ASR text at:    {first_asr_time:.1f}s  {'PASS (<10s)' if first_asr_time < 10 else 'FAIL (>=10s)'}")
@@ -172,9 +234,11 @@ async def run_test(base_url: str):
 def main():
     parser = argparse.ArgumentParser(description="Test realtime ASR WebSocket pipeline")
     parser.add_argument("--base", default="ws://43.142.49.126:9000", help="Base URL")
+    parser.add_argument("--token", default="", help="device_ingest_token (if server requires it)")
+    parser.add_argument("--wav", default="", help="Path to WAV file (16kHz mono preferred). If omitted, sends sine wave.")
     args = parser.parse_args()
 
-    result = asyncio.run(run_test(args.base))
+    result = asyncio.run(run_test(args.base, args.token, args.wav))
     sys.exit(0 if result else 1)
 
 

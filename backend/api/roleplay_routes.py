@@ -8,6 +8,7 @@ import json
 import hashlib
 import logging
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session as DBSession, select
 from datetime import datetime
@@ -101,9 +102,19 @@ async def generate_roleplay(
     try:
         raw = await gen._call_llm(prompt, temperature=0.7)
         content = gen._extract_json(raw)
+    except httpx.HTTPStatusError as e:
+        # Extract OpenRouter error body for actionable detail
+        body_msg = ""
+        try:
+            body_msg = e.response.json().get("error", {}).get("message", "")
+        except Exception:
+            body_msg = e.response.text[:300]
+        detail = f"LLM API {e.response.status_code}: {body_msg or str(e)}"
+        logger.error(f"[roleplay] {detail} (utterance {utterance_id})")
+        raise HTTPException(status_code=502, detail=detail)
     except Exception as e:
         logger.error(f"[roleplay] LLM failed for utterance {utterance_id}: {e}")
-        raise HTTPException(status_code=502, detail=f"LLM generation failed: {e}")
+        raise HTTPException(status_code=502, detail=f"LLM generation failed: {str(e)[:300]}")
 
     # Validate structure
     if not isinstance(content.get("impact"), list):

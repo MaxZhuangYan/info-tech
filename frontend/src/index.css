@@ -966,6 +966,26 @@ body {
   cursor: not-allowed;
 }
 
+.device-claim-token-row {
+  margin-bottom: 12px;
+}
+
+.device-claim-token-input {
+  width: 100%;
+  max-width: 360px;
+  padding: 7px 12px;
+  border: 1px solid #73d13d;
+  border-radius: 4px;
+  font-size: 13px;
+  box-sizing: border-box;
+}
+
+.device-claim-token-input:focus {
+  outline: none;
+  border-color: #389e0d;
+  box-shadow: 0 0 0 2px rgba(82, 196, 26, 0.2);
+}
+
 /* Login page styles */
 .login-container {
   min-height: 100vh;

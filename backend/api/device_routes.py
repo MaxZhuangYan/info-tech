@@ -2,7 +2,7 @@
 Device management API — bind / unbind / list devices for a user
 """
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Header
 from sqlmodel import Session as DBSession, select
 from pydantic import BaseModel
 from typing import Optional
@@ -11,6 +11,7 @@ from datetime import datetime
 from models import Device, get_session
 from models.user_model import User
 from api.auth import get_current_user
+from config import settings
 
 router = APIRouter()
 
@@ -20,6 +21,7 @@ router = APIRouter()
 class DeviceCreateRequest(BaseModel):
     device_id: str
     name: str = ""
+    device_token: Optional[str] = None  # fallback if X-Device-Token header not set
 
 
 class DeviceUpdateRequest(BaseModel):
@@ -74,13 +76,22 @@ async def bind_device(
     req: DeviceCreateRequest,
     user: User = Depends(get_current_user),
     db: DBSession = Depends(get_session),
+    x_device_token: Optional[str] = Header(default=None),
 ):
-    """绑定新设备到当前用户"""
+    """绑定新设备到当前用户（认领未绑定设备须提供 X-Device-Token）"""
     # 检查 device_id 是否已存在
     existing = db.exec(select(Device).where(Device.device_id == req.device_id)).first()
     if existing:
         if existing.user_id is None:
-            # Claim unbound auto-created device
+            # Claiming an unbound device requires device token verification
+            token = x_device_token or req.device_token
+            if not token:
+                raise HTTPException(
+                    status_code=401,
+                    detail="认领未绑定设备需提供设备 Token（Header: X-Device-Token 或 body.device_token）",
+                )
+            if settings.device_ingest_token and token != settings.device_ingest_token:
+                raise HTTPException(status_code=403, detail="设备 Token 错误，认领失败")
             existing.user_id = user.id
             existing.name = req.name or existing.name
             db.add(existing)

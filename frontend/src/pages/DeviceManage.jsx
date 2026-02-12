@@ -22,6 +22,7 @@ function DeviceManage() {
   const [newDeviceName, setNewDeviceName] = useState('');
   const [adding, setAdding] = useState(false);
   const [claiming, setClaiming] = useState(null); // device_id being claimed
+  const [claimToken, setClaimToken] = useState(''); // shared token for claiming
   const [editingId, setEditingId] = useState(null);
   const [editName, setEditName] = useState('');
   const navigate = useNavigate();
@@ -76,12 +77,16 @@ function DeviceManage() {
   }, []);
 
   const handleClaim = async (deviceId) => {
+    if (!claimToken.trim()) {
+      setError('请先输入设备 Token（烧录时配置的 DEVICE_INGEST_TOKEN）');
+      return;
+    }
     setClaiming(deviceId);
     setError(null);
     try {
       const res = await fetch(API, {
         method: 'POST',
-        headers: getAuthHeaders(),
+        headers: { ...getAuthHeaders(), 'X-Device-Token': claimToken.trim() },
         body: JSON.stringify({ device_id: deviceId, name: '' }),
       });
       if (!res.ok) {
@@ -171,8 +176,17 @@ function DeviceManage() {
             发现新设备
           </h3>
           <p className="device-unclaimed-hint">
-            以下设备已自动接入，尚未归属任何用户。点击「认领」将其绑定到你的账号。
+            以下设备已自动接入，尚未归属任何用户。输入设备 Token 后点击「认领」绑定到你的账号。
           </p>
+          <div className="device-claim-token-row">
+            <input
+              type="password"
+              className="device-claim-token-input"
+              placeholder="设备 Token（DEVICE_INGEST_TOKEN）"
+              value={claimToken}
+              onChange={(e) => setClaimToken(e.target.value)}
+            />
+          </div>
           <div className="device-list">
             {unclaimed.map((d) => (
               <div key={d.device_id} className="device-item device-item-unclaimed">

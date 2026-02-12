@@ -14,6 +14,7 @@ from api.ws_ingest_routes import router as ws_ingest_router
 from api.ws_realtime_routes import router as ws_realtime_router
 from api.device_routes import router as device_router
 from api.review_routes import router as review_router
+from api.roleplay_routes import router as roleplay_router
 from ingest import WebSocketHandler
 from config import settings
 from fastapi.staticfiles import StaticFiles
@@ -83,6 +84,7 @@ app.include_router(ws_ingest_router, prefix="/ws/ingest", tags=["ws-ingest"])
 app.include_router(ws_realtime_router, prefix="/ws/realtime", tags=["ws-realtime"])
 app.include_router(device_router, prefix="/api/devices", tags=["devices"])
 app.include_router(review_router, prefix="/api", tags=["review"])
+app.include_router(roleplay_router, prefix="/api", tags=["roleplay"])
 
 
 @app.websocket("/ws")

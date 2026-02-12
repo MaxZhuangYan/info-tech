@@ -86,11 +86,106 @@ function HighlightsPanel({ highlights, utterances, analyses, onScrollTo }) {
   );
 }
 
+function RoleplayModal({ utt, onClose }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  const generate = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch(`${API}/utterances/${utt.id}/roleplay`, {
+        method: 'POST', headers: authHeaders(),
+      });
+      if (!res.ok) throw new Error(`${res.status}: ${(await res.json().catch(() => ({}))).detail || '生成失败'}`);
+      const result = await res.json();
+      setData(result.content);
+    } catch (e) { setError(e.message); }
+    finally { setLoading(false); }
+  };
+
+  useEffect(() => { generate(); }, [utt.id]);
+
+  const copyAll = () => {
+    if (!data) return;
+    const lines = [];
+    if (data.impact?.length) {
+      lines.push('## 影响分析', ...data.impact.map(s => `- ${s}`), '');
+    }
+    if (data.rewrites?.length) {
+      lines.push('## 替代表达', ...data.rewrites.map((s, i) => `${i + 1}. ${s}`), '');
+    }
+    if (data.rehearsal?.length) {
+      lines.push('## 情景演练', ...data.rehearsal.map(t =>
+        `${t.role === 'parent' ? '家长' : '孩子'}：${t.text}`
+      ));
+    }
+    navigator.clipboard.writeText(lines.join('\n')).catch(() => {});
+  };
+
+  return (
+    <div className="roleplay-overlay" onClick={onClose}>
+      <div className="roleplay-modal" onClick={e => e.stopPropagation()}>
+        <div className="roleplay-header">
+          <h3>AI 演绎</h3>
+          <button className="roleplay-close" onClick={onClose}>&times;</button>
+        </div>
+        <div className="roleplay-original">
+          <span className="roleplay-label">原句：</span>"{utt.text}"
+        </div>
+
+        {loading && <div className="roleplay-loading">正在生成 AI 演绎...</div>}
+        {error && (
+          <div className="roleplay-error">
+            <p>{error}</p>
+            <button className="generate-btn-small" onClick={generate}>重试</button>
+          </div>
+        )}
+        {!loading && !error && data && (
+          <div className="roleplay-content">
+            {data.impact?.length > 0 && (
+              <div className="roleplay-section">
+                <h4>影响分析</h4>
+                <ul>{data.impact.map((s, i) => <li key={i}>{s}</li>)}</ul>
+              </div>
+            )}
+            {data.rewrites?.length > 0 && (
+              <div className="roleplay-section">
+                <h4>替代表达</h4>
+                <ol>{data.rewrites.map((s, i) => <li key={i}>{s}</li>)}</ol>
+              </div>
+            )}
+            {data.rehearsal?.length > 0 && (
+              <div className="roleplay-section">
+                <h4>情景演练</h4>
+                <div className="rehearsal-dialogue">
+                  {data.rehearsal.map((t, i) => (
+                    <div key={i} className={`rehearsal-turn ${t.role}`}>
+                      <span className="rehearsal-role">{t.role === 'parent' ? '家长' : '孩子'}</span>
+                      <span className="rehearsal-text">{t.text}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="roleplay-actions">
+              <button className="copy-btn" onClick={copyAll}>复制全部</button>
+              <button className="generate-btn-small" onClick={generate}>重新生成</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function UtteranceRow({ utt, analysis, feedback, highlighted, onFeedbackChange, onGenerateSuggestion }) {
   const [showNote, setShowNote] = useState(false);
   const [noteText, setNoteText] = useState(feedback?.note || '');
   const [showAnalysis, setShowAnalysis] = useState(false);
   const [genLoading, setGenLoading] = useState(false);
+  const [showRoleplay, setShowRoleplay] = useState(false);
 
   useEffect(() => { setNoteText(feedback?.note || ''); }, [feedback?.note]);
 
@@ -154,7 +249,12 @@ function UtteranceRow({ utt, analysis, feedback, highlighted, onFeedbackChange, 
         <button className={`fb-btn${showNote ? ' active' : ''}`} onClick={() => setShowNote(!showNote)}>
           📝{feedback?.note ? '有笔记' : '笔记'}
         </button>
+        <button className="fb-btn roleplay-btn" onClick={() => setShowRoleplay(true)}>
+          AI 演绎
+        </button>
       </div>
+
+      {showRoleplay && <RoleplayModal utt={utt} onClose={() => setShowRoleplay(false)} />}
 
       {showNote && (
         <div className="note-editor">

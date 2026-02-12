@@ -9,13 +9,15 @@ function LiveListen() {
   const [receivedBytes, setReceivedBytes] = useState(0);
   const [volume, setVolume] = useState(0);
   const [status, setStatus] = useState('idle'); // idle | connecting | live | waiting
-  const [subtitles, setSubtitles] = useState([]); // [{text, is_final, ts, id}]
+  const [subtitles, setSubtitles] = useState([]); // [{text, is_final, ts, ts_ms, speaker, id}]
   const [partialText, setPartialText] = useState('');
   const [alerts, setAlerts] = useState([]); // [{text, severity, keywords, ts}]
+  const [firstCaptionLatency, setFirstCaptionLatency] = useState(null); // ms
   const navigate = useNavigate();
 
   const wsRef = useRef(null);       // audio WS (device-listen)
   const asrWsRef = useRef(null);    // subtitle WS (realtime/subscribe)
+  const connectTimeRef = useRef(null); // performance.now() when ASR WS connected
   const audioCtxRef = useRef(null);
   const nextPlayTimeRef = useRef(0);
   const analyserRef = useRef(null);
@@ -88,6 +90,7 @@ function LiveListen() {
     setSubtitles([]);
     setPartialText('');
     setAlerts([]);
+    setFirstCaptionLatency(null);
     subtitleIdRef.current = 0;
 
     // Create AudioContext
@@ -166,17 +169,30 @@ function LiveListen() {
     const asrWs = new WebSocket(`${proto}//${window.location.host}/ws/realtime/subscribe?device_id=${deviceId}`);
     asrWsRef.current = asrWs;
 
+    asrWs.onopen = () => {
+      connectTimeRef.current = performance.now();
+    };
+
     asrWs.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === 'asr') {
           if (msg.is_final) {
-            // Final text → commit to subtitles list
+            // Record first-caption latency on the very first final text
+            if (connectTimeRef.current !== null) {
+              setFirstCaptionLatency(prev => prev === null ? Math.round(performance.now() - connectTimeRef.current) : prev);
+            }
             subtitleIdRef.current += 1;
-            setSubtitles(prev => [...prev.slice(-99), { text: msg.text, is_final: true, ts: msg.timestamp, id: subtitleIdRef.current }]);
+            setSubtitles(prev => [...prev.slice(-99), {
+              text: msg.text,
+              is_final: true,
+              ts: msg.timestamp,
+              ts_ms: msg.ts_ms,
+              speaker: msg.speaker || null,
+              id: subtitleIdRef.current,
+            }]);
             setPartialText('');
           } else {
-            // Partial → show as grey overlay
             setPartialText(msg.text);
           }
         } else if (msg.type === 'harmful_alert') {
@@ -364,13 +380,24 @@ function LiveListen() {
 
               {/* ── 实时字幕区域 ── */}
               <div className="live-subtitles">
-                <h4 className="live-subtitles-title">实时字幕</h4>
+                <h4 className="live-subtitles-title">
+                  实时字幕
+                  {firstCaptionLatency !== null && (
+                    <span className="live-caption-latency">首字延迟 {firstCaptionLatency} ms</span>
+                  )}
+                </h4>
                 <div className="live-subtitles-scroll">
                   {subtitles.length === 0 && !partialText && (
                     <div className="live-subtitles-empty">等待语音识别结果...</div>
                   )}
                   {subtitles.map((s) => (
-                    <div key={s.id} className="live-subtitle-line final">{s.text}</div>
+                    <div key={s.id} className="live-subtitle-line final">
+                      <span className="live-subtitle-meta">
+                        {s.ts_ms ? new Date(s.ts_ms).toLocaleTimeString('zh-CN') : ''}
+                        {s.speaker ? ` · ${s.speaker}` : ''}
+                      </span>
+                      <span>{s.text}</span>
+                    </div>
                   ))}
                   {partialText && (
                     <div className="live-subtitle-line partial">{partialText}</div>

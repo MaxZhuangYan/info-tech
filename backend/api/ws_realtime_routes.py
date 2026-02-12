@@ -18,7 +18,7 @@ import asyncio
 from datetime import datetime
 
 from realtime.tencent_asr import TencentRealtimeASR
-from realtime.harmful_rules import is_harmful, get_harmful_keywords, is_harmful_advanced
+from realtime.harmful_rules import is_harmful_advanced
 from config import settings
 from models import Session as SessionModel, Utterance as UtteranceModel, engine
 from sqlmodel import Session as DBSession
@@ -34,13 +34,66 @@ active_sessions: Dict[str, Dict[str, Any]] = {}
 # device_id → { asr_client, subscribers: set, reader_task, session_id, ... }
 _asr_bridges: Dict[str, Dict[str, Any]] = {}
 
+ASR_CHUNK_BYTES = 6400           # 200ms @ 16kHz * 16-bit mono
+ASR_CHUNK_INTERVAL_SEC = 0.2     # Tencent realtime recommendation
+ASR_AUDIO_QUEUE_MAX = 256
 
 async def forward_audio_to_asr(device_id: str, data: bytes) -> None:
     """Called from ws_ingest_routes._ws_ingest_raw to pipe audio to realtime ASR.
     If no bridge exists for this device (no web subscriber), this is a no-op."""
     bridge = _asr_bridges.get(device_id)
-    if bridge and bridge.get("asr_client") and bridge["asr_client"].is_connected:
-        await bridge["asr_client"].send_audio(data)
+    if not bridge:
+        return
+    q: Optional[asyncio.Queue] = bridge.get("audio_queue")
+    if not q:
+        return
+    try:
+        q.put_nowait(data)
+        bridge["audio_ingest_bytes"] += len(data)
+    except asyncio.QueueFull:
+        bridge["audio_drop_chunks"] += 1
+        bridge["audio_drop_bytes"] += len(data)
+
+
+async def _asr_sender_loop(device_id: str) -> None:
+    """Aggregate device PCM into 6400-byte chunks and pace sends at 200ms."""
+    bridge = _asr_bridges.get(device_id)
+    if not bridge:
+        return
+    asr_client = bridge["asr_client"]
+    q: asyncio.Queue = bridge["audio_queue"]
+    buf = bytearray()
+    try:
+        while device_id in _asr_bridges and asr_client.is_connected:
+            try:
+                data = await asyncio.wait_for(q.get(), timeout=1.0)
+            except asyncio.TimeoutError:
+                continue
+
+            if not data:
+                continue
+            buf.extend(data)
+
+            while len(buf) >= ASR_CHUNK_BYTES and asr_client.is_connected:
+                chunk = bytes(buf[:ASR_CHUNK_BYTES])
+                del buf[:ASR_CHUNK_BYTES]
+                await asr_client.send_audio(chunk)
+                bridge["audio_sent_chunks"] += 1
+                bridge["audio_sent_bytes"] += len(chunk)
+                await asyncio.sleep(ASR_CHUNK_INTERVAL_SEC)
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:
+        logger.error(f"[ASR-Bridge] Sender loop error for {device_id}: {e}", exc_info=True)
+    finally:
+        # Flush tail when bridge stops so final words can still be recognized.
+        if buf and asr_client.is_connected:
+            try:
+                await asr_client.send_audio(bytes(buf))
+                bridge["audio_sent_chunks"] += 1
+                bridge["audio_sent_bytes"] += len(buf)
+            except Exception:
+                pass
 
 
 def _verify_device_token(device_token: Optional[str]) -> bool:
@@ -457,9 +510,17 @@ async def _start_asr_bridge(device_id: str) -> dict:
         "utterances": [],
         "harmful_count": 0,
         "reader_task": None,
+        "sender_task": None,
+        "audio_queue": asyncio.Queue(maxsize=ASR_AUDIO_QUEUE_MAX),
+        "audio_ingest_bytes": 0,
+        "audio_sent_bytes": 0,
+        "audio_sent_chunks": 0,
+        "audio_drop_chunks": 0,
+        "audio_drop_bytes": 0,
     }
     _asr_bridges[device_id] = bridge
     bridge["reader_task"] = asyncio.create_task(_asr_reader_loop(device_id))
+    bridge["sender_task"] = asyncio.create_task(_asr_sender_loop(device_id))
     logger.info(f"[ASR-Bridge] Started for device {device_id}, session {session_id}")
     return bridge
 
@@ -473,6 +534,8 @@ async def _stop_asr_bridge(device_id: str) -> None:
 
     if bridge.get("reader_task"):
         bridge["reader_task"].cancel()
+    if bridge.get("sender_task"):
+        bridge["sender_task"].cancel()
 
     asr_client = bridge.get("asr_client")
     if asr_client and asr_client.is_connected:
@@ -489,6 +552,15 @@ async def _stop_asr_bridge(device_id: str) -> None:
         "utterances": bridge["utterances"],
         "harmful_count": bridge["harmful_count"],
     })
+    logger.info(
+        "[ASR-Bridge] %s stats: ingest=%dB sent=%dB sent_chunks=%d dropped_chunks=%d dropped_bytes=%d",
+        device_id,
+        bridge.get("audio_ingest_bytes", 0),
+        bridge.get("audio_sent_bytes", 0),
+        bridge.get("audio_sent_chunks", 0),
+        bridge.get("audio_drop_chunks", 0),
+        bridge.get("audio_drop_bytes", 0),
+    )
 
 
 @router.websocket("/subscribe")

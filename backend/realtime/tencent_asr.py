@@ -9,7 +9,6 @@ import hmac
 import hashlib
 import base64
 import time
-import random
 from typing import Optional, Dict, Any
 from urllib.parse import quote
 import websockets
@@ -37,6 +36,14 @@ class TencentRealtimeASR:
         self.voice_id = None
         self.text_queue = asyncio.Queue()
         self.is_connected = False
+
+    @staticmethod
+    def _mask(value: str, keep: int = 4) -> str:
+        if not value:
+            return ""
+        if len(value) <= keep * 2:
+            return "*" * len(value)
+        return f"{value[:keep]}***{value[-keep:]}"
 
     def _generate_sign_params(self, voice_id: str) -> dict:
         """
@@ -101,13 +108,26 @@ class TencentRealtimeASR:
         ws_url = f"wss://asr.cloud.tencent.com/asr/v2/{self.appid}?{query}"
 
         try:
+            logger.info(
+                "Connecting Tencent ASR: appid=%s voice_id=%s engine=%s format=s16le secretid=%s",
+                self.appid,
+                voice_id,
+                self.engine_model_type,
+                self._mask(self.secret_id),
+            )
             self.websocket = await websockets.connect(ws_url)
-            logger.info(f"WebSocket connected to Tencent ASR, voice_id: {voice_id}")
+            logger.info(f"Tencent ASR websocket opened, voice_id: {voice_id}")
 
             # 等待腾讯首条响应（鉴权结果），5 秒超时
             first_msg = await asyncio.wait_for(self.websocket.recv(), timeout=5)
             first_data = json.loads(first_msg)
             first_code = first_data.get("code")
+            logger.info(
+                "Tencent ASR first response: voice_id=%s code=%s message=%s",
+                voice_id,
+                first_code,
+                first_data.get("message", ""),
+            )
 
             if first_code != 0:
                 err_msg = first_data.get("message", "unknown error")
@@ -168,8 +188,8 @@ class TencentRealtimeASR:
                     # 错误
                     logger.error(f"ASR error: code={code}, message={data.get('message')}")
 
-        except websockets.exceptions.ConnectionClosed:
-            logger.info("ASR WebSocket connection closed")
+        except websockets.exceptions.ConnectionClosed as e:
+            logger.info("ASR WebSocket closed: code=%s reason=%s", getattr(e, "code", None), getattr(e, "reason", ""))
         except Exception as e:
             logger.error(f"Error receiving ASR messages: {e}", exc_info=True)
         finally:
@@ -212,7 +232,11 @@ class TencentRealtimeASR:
                 # 发送结束标识
                 await self.websocket.send(json.dumps({"type": "end"}))
                 await self.websocket.close()
-                logger.info("Disconnected from Tencent ASR")
+                logger.info(
+                    "Disconnected from Tencent ASR: voice_id=%s close_code=%s",
+                    self.voice_id,
+                    getattr(self.websocket, "close_code", None),
+                )
             except Exception as e:
                 logger.error(f"Error disconnecting from ASR: {e}")
             finally:

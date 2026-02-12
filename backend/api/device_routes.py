@@ -55,6 +55,20 @@ async def list_devices(
     return devices
 
 
+@router.get("/unclaimed", response_model=list[DeviceResponse])
+async def list_unclaimed_devices(
+    user: User = Depends(get_current_user),
+    db: DBSession = Depends(get_session),
+):
+    """返回当前在线且未绑定用户的设备（任意已登录用户可认领）"""
+    statement = (
+        select(Device)
+        .where(Device.user_id == None, Device.is_online == True)
+        .order_by(Device.last_seen.desc())
+    )
+    return db.exec(statement).all()
+
+
 @router.post("", response_model=DeviceResponse, status_code=201)
 async def bind_device(
     req: DeviceCreateRequest,

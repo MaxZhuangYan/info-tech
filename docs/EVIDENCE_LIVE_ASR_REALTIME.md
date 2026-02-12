@@ -2,7 +2,7 @@
 
 **部署地址**: http://43.142.49.126:9000
 **验证时间**: 2026-02-12
-**Commit**: (部署后填写)
+**Commit**: `1d35bed` (fix: single uvicorn worker)
 
 ---
 
@@ -205,23 +205,85 @@ ssh USER@43.142.49.126 "sudo docker exec family-backend python3 tools/test_tence
 | subscribe 返回 `ASR连接失败` | `docker logs family-backend --tail 20` 看 code 值 |
 | code=4002 签名错误 | 检查 appid/secret_id/secret_key 配置 |
 | code=6001 跨境限制 | 确认在中国境内服务器运行 |
-| 有音频无字幕 | 确认 subscribe WS 已连接且 bridge 已创建 |
+| 有音频无字幕 | 确认 subscribe WS 已连接且 bridge 已创建；确认 `--workers 1`（多 worker 不共享内存） |
 | 字幕延迟 >10s | 检查 Caddy `flush_interval -1` 配置 |
 | 断开后无离线 ASR | 确认 raw=1 ingest 仍在工作（互不干扰） |
 
 ---
 
-## 八、验证日志（部署后填写）
+## 八、验证日志（2026-02-12 实测）
 
+### 直连腾讯 ASR（在服务器容器内）
 ```
-# --- 直连测试 ---
-(paste docker exec output here)
+[AUDIO] Generating 3s 440Hz sine wave
+[CONNECT] Connecting to Tencent ASR (voice_id=test_1770864357237...)...
+[CONNECT] code=0  AUTH OK  (0.2s)
+  [0.8s] [FINAL] 嗯
+[SEND] Done: 150 frames in 3.2s
 
-# --- 端到端测试 ---
-(paste test_realtime_asr_ws.py output here)
-
-# --- 后端日志 ---
-(paste docker logs family-backend --tail 30 here)
+TENCENT ASR DIRECT TEST REPORT
+Total duration:       4.2s
+Audio:                440Hz sine
+Messages received:    1
+First final at:       0.8s
+Final sentences:      1
+  "嗯"
+Overall: PASS
 ```
 
-**结论**: PENDING（等待部署验证）
+### 端到端测试（本地 → 服务器 → 腾讯 ASR → 回传）
+```
+[1/4] Connecting ASR subscriber...
+  OK: 实时字幕已连接 (session=rt_test_device_asr_1770864482473)
+[2/4] Connecting device ingest (raw=1)...
+  OK: device connected
+[3/4] Sending 100 frames (2.0s from WAV)...
+[4/4] Listening for ASR results...
+  [3.2s] [FINAL] 嗯
+  Done sending (2.1s)
+  Device disconnected (triggers finalize)
+
+TEST REPORT
+Total duration:       18.5s
+Audio source:         WAV (16kHz mono, 2.0s)
+ASR messages received: 1
+First ASR text at:    3.2s  PASS (<10s)
+Final sentences:      1
+Harmful alerts:       0
+Overall: PASS
+```
+
+### 后端关键日志
+```
+[ASR-Subscribe] Web client subscribing to device test_device_asr
+Tencent ASR auth OK, voice_id: rt_test_device_asr_1770864482473
+[ASR-Bridge] Started for device test_device_asr, session rt_test_device_asr_1770864482473
+[ASR-Bridge] test_device_asr: '嗯' (final=True)
+[ASR-Subscribe] Web client disconnected from device test_device_asr
+[ASR-Bridge] Stopping for device test_device_asr, session rt_test_device_asr_1770864482473
+Saved session to DB: rt_test_device_asr_1770864482473
+```
+
+### 时间线
+| 事件 | 时间 |
+|------|------|
+| 订阅者连接 | T+0s |
+| Tencent ASR auth OK | T+0.15s |
+| 设备 ingest 连接 | T+1.6s |
+| 开始发送音频 | T+1.6s |
+| **首个 FINAL 文本** | **T+3.2s** |
+| 设备断开 | T+3.7s |
+| 离线 ASR 完成 | T+12s |
+| Bridge 拆除 | T+18s |
+
+---
+
+## 九、修复的关键问题
+
+| 问题 | 原因 | 修复 |
+|------|------|------|
+| code=4002 签名错误 | 签名只含 3 个参数 | 全量参数按字母序 + nonce + URL encode |
+| 有音频无字幕 | `--workers 4` 多进程隔离 | 改为 `--workers 1` |
+| connect 不报错 | `connect()` 不等首条响应 | 加 fail-fast：等 code，非 0 抛异常 |
+
+**结论**: **PASS** — 首个实时 ASR 文本在 3.2 秒内到达，全链路打通。

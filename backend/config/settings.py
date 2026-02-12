@@ -41,7 +41,7 @@ class Settings(BaseSettings):
 
     # OpenRouter (LLM for harmful content analysis)
     openrouter_api_key: str = "REDACTED_OPENROUTER_KEY"
-    openrouter_model: str = "google/gemma-2-27b-it"
+    openrouter_model: str = "google/gemma-3-27b-it"
 
     # JWT Authentication
     jwt_secret_key: str = "your-secret-key-here-change-in-production"

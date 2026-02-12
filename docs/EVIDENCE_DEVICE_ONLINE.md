@@ -1,140 +1,214 @@
-# 设备在线状态修复 — 交付证据
+# ESP32 设备在线状态 + WS 闪断验证证据
 
-**部署地址**: http://43.142.49.126:9000
-**验证时间**: 2026-02-12
-
----
-
-## 一、问题描述
-
-硬件已联网但 Web `/devices` 页面始终显示"离线"。
+**执行时间**: 2026-02-12  
+**执行角色**: 测试工程师（仅测试与出证据，未改代码）  
+**目标**: 验证 ESP32 连接 WS 后设备在 /api/devices 里变 online，并定位 WS 闪断原因
 
 ---
 
-## 二、根因分析
+## 1. 环境信息
 
-经逐层排查，发现 **三个问题**，分布在不同层：
+| 项 | 值 |
+|----|-----|
+| 服务器 | 43.142.49.126:9000 |
+| WS 路径 | `/ws/ingest/pcm?raw=1&device_id=esp32c6_001&device_token=<TOKEN>` |
+| device_token | `KWOtrT...KZw`（前 6 后 3 打码，全量见 deploy/.env） |
 
-### 问题 1：前端不刷新 `is_online`（软件 Bug — 已修复）
+---
 
-`DeviceManage.jsx` 的 `loadDevices()` **只在组件挂载时调用一次**，之后 `is_online` 字段永远是初始值。`pollActive()` 每 3 秒轮询 `/ws/ingest/active` 能检测到"录音中"，但无法检测到"在线但空闲"状态。
+## 2. 任务 1：初始 GET /api/devices
 
-**修复**：将 `loadDevices()` 和 `pollActive()` 合并为 `pollAll()`，每 5 秒同时刷新设备列表（is_online 来自 DB）和活跃会话（recording 来自内存）。
+**命令**（需先登录获取 JWT）:
+```bash
+# 登录
+JWT=$(curl -sS -X POST "http://43.142.49.126:9000/api/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"admin123"}' \
+  | python3 -c "import sys,json; print(json.load(sys.stdin).get('access_token',''))")
 
-### 问题 2：device_id 不匹配（硬件配置问题）
-
-| 层 | device_id |
-|----|-----------|
-| 硬件固件 | `esp32c6_001` |
-| 数据库 devices 表 | `esp32c6_DB1CA7D8` |
-
-`_set_device_online()` 按 `device_id` 查 `devices` 表，查不到就跳过。所以硬件连接成功，但 DB 中的设备状态不会更新。
-
-**建议**：在硬件固件中将 `device_id` 改为 `esp32c6_DB1CA7D8`，或在 Web 上重新绑定设备，device_id 填 `esp32c6_001`。
-
-### 问题 3：硬件 WS 连接闪断（硬件 Bug）
-
-后端日志显示 `esp32c6_001` 在 **疯狂重连**——每秒连接 2-3 次，每次 0 字节就断开：
-
-```
-[WS-RAW] Connection accepted: session=esp32c6_001_1062 device=esp32c6_001
-[WS-RAW] Device disconnected: session=esp32c6_001_1062, bytes=0
-[WS-RAW] Session esp32c6_001_1062: too short (0 bytes), skip processing
-(每秒重复 2-3 次)
+# 获取设备列表
+curl -sS -H "Authorization: Bearer $JWT" "http://43.142.49.126:9000/api/devices" | python3 -m json.tool
 ```
 
-即使 device_id 匹配，`is_online` 也会在 True/False 间极速切换，Web 上看到的多半是 False。
+**情况 A：设备未绑定时**
 
-**建议**：排查硬件固件 WS 连接逻辑——可能是 WebSocket handshake 成功后立即被对端关闭，或音频采集初始化失败导致主循环退出。
+输出:
+```json
+[]
+```
+
+结论：`esp32c6_001` 不存在于设备列表，`is_online`/`last_seen` 无法查询（无该设备记录）。
+
+**情况 B：设备已绑定时（绑定命令见下）**
+
+输出:
+```json
+[
+  {
+    "id": 2,
+    "device_id": "esp32c6_001",
+    "user_id": 1,
+    "name": "ESP32 C6 测试",
+    "is_online": false,
+    "last_seen": null,
+    "created_at": "2026-02-12T06:15:31.263307"
+  }
+]
+```
+
+**初始值**:
+- `esp32c6_001` 存在
+- `is_online`: 未绑定时为 N/A；绑定时为 `false`
+- `last_seen`: 未绑定时为 N/A；绑定时为 `null`
 
 ---
 
-## 三、后端 + Caddy 排查结论：正常
+## 3. 设备绑定（前置条件）
 
-| 组件 | 状态 | 证据 |
-|------|------|------|
-| Caddy WS 反代 | 正常 | `handle /ws/*` + `flush_interval -1` 配置正确，硬件确实连上了后端 |
-| `_set_device_online()` | 正常 | 连接时写入 `is_online=True`、`last_seen=now`；断开时写入 `is_online=False`、`last_seen=now` |
-| `/ws/ingest/active` | 正常 | 设备推流时正确返回 `active` 列表 |
-| `GET /api/devices` | 正常 | 返回 DB 中的 `is_online` 和 `last_seen`，值与实际一致 |
+设备需先绑定到用户才能被 `/api/devices` 返回，且 `_set_device_online` 才会更新该设备。
 
----
+```bash
+JWT=$(curl -sS -X POST "http://43.142.49.126:9000/api/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"admin123"}' \
+  | python3 -c "import sys,json; print(json.load(sys.stdin).get('access_token',''))")
 
-## 四、修复内容
-
-| 文件 | 修改 |
-|------|------|
-| `frontend/src/pages/DeviceManage.jsx` | `loadDevices()` + `pollActive()` 合并为 `pollAll()`，每 5 秒轮询 |
-
-```diff
-- useEffect(() => {
--   loadDevices();
--   pollActive();
--   const timer = setInterval(pollActive, 3000);
--   return () => clearInterval(timer);
-- }, []);
-+ const pollAll = async () => {
-+   await Promise.all([loadDevices(), pollActive()]);
-+ };
-+
-+ useEffect(() => {
-+   pollAll();
-+   const timer = setInterval(pollAll, 5000);
-+   return () => clearInterval(timer);
-+ }, []);
+curl -sS -X POST "http://43.142.49.126:9000/api/devices" \
+  -H "Authorization: Bearer $JWT" \
+  -H "Content-Type: application/json" \
+  -d '{"device_id":"esp32c6_001","name":"ESP32 C6 测试"}'
 ```
 
 ---
 
-## 五、验证日志 (2026-02-12 实测)
+## 4. 任务 2 & 3：WS 连接 + 每 3 秒轮询 devices
 
-### 模拟设备连接全流程
-
-```
-=== Step 1: Before connection ===
-is_online=False  last_seen=2026-02-12 06:05:26
-
-=== Step 2: Device connected, sending PCM for 6s ===
-
-=== Step 3: DURING connection (T+3s) ===
-is_online=True   last_seen=2026-02-12 06:07:44
-/ws/ingest/active → active_count=1 device_ids=['esp32c6_DB1CA7D8']
-
-=== Step 4: AFTER disconnect (T+9s) ===
-is_online=False  last_seen=2026-02-12 06:07:50
+**命令**（Python 脚本）:
+```bash
+cd /Users/max/info-tech
+python3 tools/test_device_online_ws.py \
+  --base http://43.142.49.126:9000 \
+  --token "REDACTED_DEVICE_TOKEN"
 ```
 
-### 时间线
+**脚本行为**:
+- 连接 WS `/ws/ingest/pcm?raw=1&device_id=esp32c6_001&device_token=<TOKEN>`
+- 每 5 秒发送 4 字节二进制心跳 `\x00\x00\x00\x00`
+- 持续 30 秒
+- 每 3 秒 GET /api/devices 并记录 is_online、last_seen
 
-| 事件 | DB is_online | /ws/ingest/active |
-|------|-------------|-------------------|
-| 设备未连接 | False | [] |
-| 设备 WS 连接 | **True** | **[esp32c6_DB1CA7D8]** |
-| 设备发送 PCM | True | [esp32c6_DB1CA7D8] |
-| 设备断开 | **False** | [] |
+**实际输出**（设备已绑定）:
+```
+[ENV] Base: http://43.142.49.126:9000
+[ENV] WS:   ws://43.142.49.126:9000/ws/ingest/pcm?raw=1&device_id=esp32c6_001&device_token=K...
+
+[1] 初始 GET /api/devices
+  esp32c6_001: is_online=False, last_seen=None
+
+[WS] 连接成功 @ 14:15:34
+  [1] 14:15:37 esp32c6_001: is_online=True, last_seen=2026-02-12T06:15:34.328623
+  [2] 14:15:40 esp32c6_001: is_online=True, last_seen=2026-02-12T06:15:34.328623
+  [3] 14:15:43 esp32c6_001: is_online=True, last_seen=2026-02-12T06:15:34.328623
+  [4] 14:15:46 esp32c6_001: is_online=True, last_seen=2026-02-12T06:15:34.328623
+  [5] 14:15:49 esp32c6_001: is_online=True, last_seen=2026-02-12T06:15:34.328623
+  [6] 14:15:52 esp32c6_001: is_online=True, last_seen=2026-02-12T06:15:34.328623
+  [7] 14:15:55 esp32c6_001: is_online=True, last_seen=2026-02-12T06:15:34.328623
+  [8] 14:15:58 esp32c6_001: is_online=True, last_seen=2026-02-12T06:15:34.328623
+  [9] 14:16:02 esp32c6_001: is_online=True, last_seen=2026-02-12T06:15:34.328623
+  [10] 14:16:05 esp32c6_001: is_online=False, last_seen=2026-02-12T06:16:04.390563
+  [11] 14:16:08 esp32c6_001: is_online=False, last_seen=2026-02-12T06:16:04.390563
+  [12] 14:16:11 esp32c6_001: is_online=False, last_seen=2026-02-12T06:16:04.390563
+
+[2] 最终 GET /api/devices
+  esp32c6_001: is_online=False, last_seen=2026-02-12T06:16:04.390563
+
+[RESULT] WS 30 秒内未断开
+```
+
+**结论**:
+- ingest WS 连接成功，鉴权通过
+- 连接期间 `is_online` 从 `false` 变为 `true`，`last_seen` 被更新
+- 第 10 次轮询后 `is_online` 变为 `false`，对应脚本在 30 秒结束时主动关闭连接
 
 ---
 
-## 六、硬件侧日志（闪断问题）
+## 5. 任务 4：WS 断开时的 close code/reason
 
+**本次测试**：WS 由客户端在 30 秒后主动关闭，未发生服务端主动断开，无 close code/reason 可记录。
+
+**若需抓取服务端断开时的日志**：
+
+```bash
+# 在服务器上执行（断开前后 50 行）
+ssh ubuntu@43.142.49.126
+sudo docker logs family-backend --tail 100 2>&1 | tail -50
 ```
-05:48:59.812 [WS-RAW] Connection accepted: device=esp32c6_001
-05:48:59.813 [WS-RAW] Device disconnected: bytes=0
-05:49:00.294 [WS-RAW] Connection accepted: device=esp32c6_001
-05:49:00.296 [WS-RAW] Device disconnected: bytes=0
-05:49:01.099 [WS-RAW] Connection accepted: device=esp32c6_001
-05:49:01.101 [WS-RAW] Device disconnected: bytes=0
-（持续循环，每秒 2-3 次，0 字节）
+
+**wscat 复现命令**（若已安装 `npm i -g wscat`）:
+```bash
+wscat -c "ws://43.142.49.126:9000/ws/ingest/pcm?raw=1&device_id=esp32c6_001&device_token=REDACTED_DEVICE_TOKEN"
+# 连接后每 5 秒发送 4 字节二进制（wscat 需用 -b 或类似模式）
+# 若被断开，wscat 会输出 close code 和 reason
 ```
 
 ---
 
-## 七、结论
+## 6. 额外测试：60 秒 idle 连接
 
-**主因在前端和硬件两层**：
+**目的**：探测 WS 是否存在 idle 超时导致闪断。
 
-1. **前端 Bug**（已修复）：`loadDevices()` 只调用一次导致 `is_online` 永不更新。修复后每 5 秒刷新。
-2. **硬件 device_id 不匹配**：固件用 `esp32c6_001`，DB 注册的是 `esp32c6_DB1CA7D8`，导致 `_set_device_online()` 查不到设备。
-3. **硬件闪断**：即使 device_id 正确，0 字节立即断开也会导致状态跳变。
+**命令**:
+```python
+# 连接后 60 秒内不发送任何数据
+import asyncio, websockets, time
+url = 'ws://43.142.49.126:9000/ws/ingest/pcm?raw=1&device_id=esp32c6_001&device_token=REDACTED_DEVICE_TOKEN'
+ws = await websockets.connect(url, ping_interval=None)
+# 60 秒内不 send
+await asyncio.sleep(60)
+```
 
-后端和 Caddy 均工作正常，无需修改。
+**结果**：60 秒内连接保持，未发生服务端断开。
+
+---
+
+## 7. 结论汇总
+
+| 结论项 | 结果 |
+|--------|------|
+| 设备是否需存在 | 需先绑定（POST /api/devices）才能看到 is_online 更新 |
+| 鉴权 | 正确 token 可正常连接 |
+| 协议 | raw=1 模式下，4 字节心跳可被接受 |
+| 服务端断开 | 本次测试未出现异常断开 |
+
+**根因分类**（若 ESP32 实际发生闪断，可按此排查）：
+
+1. **device_id 不存在**：设备未绑定到用户，`/api/devices` 不返回该设备；但 WS 仍可连接，只是 `is_online` 不会更新。
+2. **鉴权拒绝**：device_token 错误或缺失 → 连接被拒绝，close code 1008，reason "Unauthorized: Invalid device token"。
+3. **协议错误**：raw=1 模式下需发送二进制数据；若发文本或 JSON 可能触发异常。
+4. **后端异常**：根据代码，无显式 idle 超时；60 秒 idle 测试未断开。闪断更可能来自：Caddy/网关超时、网络不稳定、ESP32 WiFi 休眠或重连。
+
+---
+
+## 8. 可复现命令（复制粘贴）
+
+```bash
+# 1. 登录
+JWT=$(curl -sS -X POST "http://43.142.49.126:9000/api/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"admin123"}' \
+  | python3 -c "import sys,json; print(json.load(sys.stdin).get('access_token',''))")
+
+# 2. 绑定设备（若未绑定）
+curl -sS -X POST "http://43.142.49.126:9000/api/devices" \
+  -H "Authorization: Bearer $JWT" \
+  -H "Content-Type: application/json" \
+  -d '{"device_id":"esp32c6_001","name":"ESP32 C6 测试"}'
+
+# 3. 查询 devices
+curl -sS -H "Authorization: Bearer $JWT" "http://43.142.49.126:9000/api/devices" | python3 -m json.tool
+
+# 4. 执行 WS 测试（替换 <TOKEN> 为实际 device_token）
+python3 tools/test_device_online_ws.py \
+  --base http://43.142.49.126:9000 \
+  --token "<TOKEN>"
+```

@@ -14,12 +14,14 @@ function getAuthHeaders() {
 
 function DeviceManage() {
   const [devices, setDevices] = useState([]);
+  const [unclaimed, setUnclaimed] = useState([]);
   const [recordingDeviceIds, setRecordingDeviceIds] = useState(new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [newDeviceId, setNewDeviceId] = useState('');
   const [newDeviceName, setNewDeviceName] = useState('');
   const [adding, setAdding] = useState(false);
+  const [claiming, setClaiming] = useState(null); // device_id being claimed
   const [editingId, setEditingId] = useState(null);
   const [editName, setEditName] = useState('');
   const navigate = useNavigate();
@@ -38,7 +40,18 @@ function DeviceManage() {
     }
   };
 
-  // 轮询活跃会话，获取正在录音的设备
+  const loadUnclaimed = async () => {
+    try {
+      const res = await fetch(`${API}/unclaimed`, { headers: getAuthHeaders() });
+      if (res.ok) {
+        const data = await res.json();
+        // Only show devices not already in my list
+        const myIds = new Set(devices.map(d => d.device_id));
+        setUnclaimed(data.filter(d => !myIds.has(d.device_id)));
+      }
+    } catch (e) {}
+  };
+
   const pollActive = async () => {
     try {
       const res = await fetch('/ws/ingest/active');
@@ -50,9 +63,10 @@ function DeviceManage() {
     } catch (e) {}
   };
 
-  // 合并轮询：同时刷新设备列表（is_online）+ 活跃会话（recording）
   const pollAll = async () => {
     await Promise.all([loadDevices(), pollActive()]);
+    // loadUnclaimed depends on devices state, call separately
+    await loadUnclaimed();
   };
 
   useEffect(() => {
@@ -60,6 +74,27 @@ function DeviceManage() {
     const timer = setInterval(pollAll, 5000);
     return () => clearInterval(timer);
   }, []);
+
+  const handleClaim = async (deviceId) => {
+    setClaiming(deviceId);
+    setError(null);
+    try {
+      const res = await fetch(API, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ device_id: deviceId, name: '' }),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        throw new Error(data.detail || '认领失败');
+      }
+      await pollAll();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setClaiming(null);
+    }
+  };
 
   const handleAdd = async (e) => {
     e.preventDefault();
@@ -78,7 +113,7 @@ function DeviceManage() {
       }
       setNewDeviceId('');
       setNewDeviceName('');
-      await loadDevices();
+      await pollAll();
     } catch (e) {
       setError(e.message);
     } finally {
@@ -94,7 +129,7 @@ function DeviceManage() {
         headers: getAuthHeaders(),
       });
       if (!res.ok) throw new Error('解绑失败');
-      await loadDevices();
+      await pollAll();
     } catch (e) {
       setError(e.message);
     }
@@ -128,9 +163,51 @@ function DeviceManage() {
 
       {error && <div className="error-message">{error}</div>}
 
+      {/* 待认领设备 */}
+      {unclaimed.length > 0 && (
+        <div className="device-unclaimed-card">
+          <h3>
+            <span className="device-unclaimed-badge">{unclaimed.length}</span>
+            发现新设备
+          </h3>
+          <p className="device-unclaimed-hint">
+            以下设备已自动接入，尚未归属任何用户。点击「认领」将其绑定到你的账号。
+          </p>
+          <div className="device-list">
+            {unclaimed.map((d) => (
+              <div key={d.device_id} className="device-item device-item-unclaimed">
+                <div className="device-status-dot-wrap">
+                  <span className="device-status-dot online" />
+                </div>
+                <div className="device-main">
+                  <div className="device-row-top">
+                    <span className="device-name">{d.device_id}</span>
+                  </div>
+                  <div className="device-row-bottom">
+                    <span className="device-online-text online">在线</span>
+                    {d.last_seen && (
+                      <span className="device-last-seen">发现于: {formatDateTime(d.last_seen)}</span>
+                    )}
+                  </div>
+                </div>
+                <div className="device-actions">
+                  <button
+                    className="device-claim-btn"
+                    onClick={() => handleClaim(d.device_id)}
+                    disabled={claiming === d.device_id}
+                  >
+                    {claiming === d.device_id ? '认领中...' : '认领'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 添加设备 */}
       <div className="device-add-card">
-        <h3>绑定新设备</h3>
+        <h3>手动绑定设备</h3>
         <form className="device-add-form" onSubmit={handleAdd}>
           <input
             type="text"
@@ -151,7 +228,7 @@ function DeviceManage() {
         </form>
       </div>
 
-      {/* 设备列表 */}
+      {/* 我的设备列表 */}
       <div className="device-list-card">
         <h3>已绑定设备</h3>
         {loading ? (

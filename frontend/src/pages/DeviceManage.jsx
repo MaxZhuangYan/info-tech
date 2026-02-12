@@ -50,10 +50,14 @@ function DeviceManage() {
     } catch (e) {}
   };
 
+  // 合并轮询：同时刷新设备列表（is_online）+ 活跃会话（recording）
+  const pollAll = async () => {
+    await Promise.all([loadDevices(), pollActive()]);
+  };
+
   useEffect(() => {
-    loadDevices();
-    pollActive();
-    const timer = setInterval(pollActive, 3000);
+    pollAll();
+    const timer = setInterval(pollAll, 5000);
     return () => clearInterval(timer);
   }, []);
 

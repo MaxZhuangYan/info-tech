@@ -9,7 +9,9 @@ import hmac
 import hashlib
 import base64
 import time
+import random
 from typing import Optional, Dict, Any
+from urllib.parse import quote
 import websockets
 import logging
 
@@ -36,40 +38,54 @@ class TencentRealtimeASR:
         self.text_queue = asyncio.Queue()
         self.is_connected = False
 
-    def _generate_signature(self, voice_id: str) -> str:
+    def _generate_sign_params(self, voice_id: str) -> dict:
         """
-        生成鉴权签名
+        生成鉴权参数（含签名）
 
-        Args:
-            voice_id: 语音识别请求唯一标识
+        腾讯云签名要求：所有参数（除 signature）按字母序拼接为签名原文字符串，
+        使用 SecretKey 做 HMAC-SHA1，然后 Base64 + URL encode。
 
         Returns:
-            Base64 编码的签名
+            dict with all query parameters including signature
         """
         timestamp = int(time.time())
         expired = timestamp + 24 * 60 * 60  # 24小时过期
+        nonce = timestamp  # 随机数，用时间戳即可
 
-        # 拼接签名原文字符串
-        signature_str = (
-            f"asr.cloud.tencent.com/asr/v2/{self.appid}"
-            f"?expired={expired}&timestamp={timestamp}&voice_id={voice_id}"
-        )
+        # 所有需要签名的参数
+        params = {
+            "engine_model_type": self.engine_model_type,
+            "expired": str(expired),
+            "nonce": str(nonce),
+            "secretid": self.secret_id,
+            "timestamp": str(timestamp),
+            "voice_format": "1",
+            "voice_id": voice_id,
+        }
 
-        # 使用 SecretKey 对签名原文进行 HmacSHA1 加密
-        signature = hmac.new(
+        # 按字母序拼接为签名原文字符串
+        sorted_params = "&".join(f"{k}={params[k]}" for k in sorted(params))
+        sign_str = f"asr.cloud.tencent.com/asr/v2/{self.appid}?{sorted_params}"
+
+        # HMAC-SHA1 + Base64
+        sig_bytes = hmac.new(
             self.secret_key.encode('utf-8'),
-            signature_str.encode('utf-8'),
+            sign_str.encode('utf-8'),
             hashlib.sha1
         ).digest()
+        sig_b64 = base64.b64encode(sig_bytes).decode('utf-8')
 
-        # Base64 编码
-        signature_base64 = base64.b64encode(signature).decode('utf-8')
-
-        return signature_base64
+        # URL encode (腾讯要求对 +, = 等特殊字符编码)
+        params["signature"] = quote(sig_b64)
+        return params
 
     async def connect(self, voice_id: str = None):
         """
         连接到腾讯云实时语音识别服务
+
+        连接成功后会等待腾讯首条响应：
+        - code == 0 → 鉴权通过，可以开始发送音频
+        - code != 0 → 鉴权/配额失败，立即抛异常
 
         Args:
             voice_id: 语音识别请求唯一标识，如果不提供则自动生成
@@ -78,31 +94,41 @@ class TencentRealtimeASR:
             voice_id = f"session_{int(time.time() * 1000)}"
 
         self.voice_id = voice_id
-        signature = self._generate_signature(voice_id)
-
-        timestamp = int(time.time())
-        expired = timestamp + 24 * 60 * 60
+        params = self._generate_sign_params(voice_id)
 
         # 构建 WebSocket URL
-        ws_url = (
-            f"wss://asr.cloud.tencent.com/asr/v2/{self.appid}"
-            f"?expired={expired}"
-            f"&timestamp={timestamp}"
-            f"&voice_id={voice_id}"
-            f"&engine_model_type={self.engine_model_type}"
-            f"&voice_format=1"  # 1: pcm
-            f"&secretid={self.secret_id}"
-            f"&signature={signature}"
-        )
+        query = "&".join(f"{k}={v}" for k, v in params.items())
+        ws_url = f"wss://asr.cloud.tencent.com/asr/v2/{self.appid}?{query}"
 
         try:
             self.websocket = await websockets.connect(ws_url)
-            self.is_connected = True
-            logger.info(f"Connected to Tencent ASR service, voice_id: {voice_id}")
+            logger.info(f"WebSocket connected to Tencent ASR, voice_id: {voice_id}")
 
-            # 启动接收消息的任务
+            # 等待腾讯首条响应（鉴权结果），5 秒超时
+            first_msg = await asyncio.wait_for(self.websocket.recv(), timeout=5)
+            first_data = json.loads(first_msg)
+            first_code = first_data.get("code")
+
+            if first_code != 0:
+                err_msg = first_data.get("message", "unknown error")
+                logger.error(f"Tencent ASR auth failed: code={first_code}, message={err_msg}")
+                try:
+                    await self.websocket.close()
+                except Exception:
+                    pass
+                raise RuntimeError(f"Tencent ASR error code={first_code}: {err_msg}")
+
+            # 鉴权通过
+            self.is_connected = True
+            logger.info(f"Tencent ASR auth OK, voice_id: {voice_id}")
+
+            # 启动后台消息接收任务
             asyncio.create_task(self._receive_messages())
 
+        except (asyncio.TimeoutError, RuntimeError) as e:
+            logger.error(f"Failed to connect to Tencent ASR: {e}")
+            self.is_connected = False
+            raise
         except Exception as e:
             logger.error(f"Failed to connect to Tencent ASR: {e}")
             self.is_connected = False

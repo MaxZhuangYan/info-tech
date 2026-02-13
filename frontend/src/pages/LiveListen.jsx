@@ -102,6 +102,8 @@ function LiveListen() {
   });
   const [recentFrames, setRecentFrames] = useState([]);
   const [playGain, setPlayGain] = useState(1.0);
+  const [ambientMode, setAmbientMode] = useState(true);
+  const [showDebug, setShowDebug] = useState(false);
   const [reconnectMsg, setReconnectMsg] = useState('');
 
   // Stable refs
@@ -126,6 +128,7 @@ function LiveListen() {
     inputRms: 0, oddFrames: 0, nonBinaryFrames: 0, recentFrames: [],
   });
   const subtitlesEndRef = useRef(null);
+  const ambientRef = useRef(null);
 
   // ── Stop (defined early for cleanup effect) ───────────────────────────────
   const stopListening = useCallback(() => {
@@ -149,6 +152,7 @@ function LiveListen() {
     setReconnectMsg('');
     setPartialText('');
     setRecentFrames([]);
+    setShowDebug(false);
   }, []); // eslint-disable-line
 
   // ── PCM frame handler ─────────────────────────────────────────────────────
@@ -401,6 +405,8 @@ function LiveListen() {
     setAlerts([]);
     setFirstCaptionLatency(null);
     setReconnectMsg('');
+    setShowDebug(false);
+    setAmbientMode(true);
     rawStatsRef.current = {
       frames: 0, totalBytes: 0, lastSize: 0, dropped: 0, lastFramesSnap: 0,
       inputRms: 0, oddFrames: 0, nonBinaryFrames: 0, recentFrames: [],
@@ -442,6 +448,22 @@ function LiveListen() {
     if (gainNodeRef.current) gainNodeRef.current.gain.value = playGain;
   }, [playGain]);
 
+  // Lightweight visualization driven by rAF (avoid React state updates in hot path)
+  useEffect(() => {
+    let raf = 0;
+    const tick = () => {
+      const el = ambientRef.current;
+      if (el) {
+        const rms = Number(rawStatsRef.current?.inputRms || 0);
+        const p = Math.max(0, Math.min(1, rms * 6.0)); // map ~0.0-0.16 to 0-1
+        el.style.setProperty('--pulse', String(p.toFixed(3)));
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    if (phase === 'running') raf = requestAnimationFrame(tick);
+    return () => { if (raf) cancelAnimationFrame(raf); };
+  }, [phase]);
+
   // ── Select device (stop current if running) ───────────────────────────────
   const selectDevice = useCallback((deviceId) => {
     if (isRunningRef.current) stopListening();
@@ -475,8 +497,13 @@ function LiveListen() {
   useEffect(() => {
     loadDevices();
     pollActive();
-    const t = setInterval(pollActive, 3000);
-    return () => clearInterval(t);
+    let t = null;
+    const start = () => { if (!t) t = setInterval(pollActive, 5000); };
+    const stop = () => { if (t) { clearInterval(t); t = null; } };
+    const onVis = () => (document.hidden ? stop() : start());
+    start();
+    document.addEventListener('visibilitychange', onVis);
+    return () => { stop(); document.removeEventListener('visibilitychange', onVis); };
   }, [loadDevices, pollActive]);
 
   useEffect(() => {
@@ -638,94 +665,142 @@ function LiveListen() {
                 </label>
               </div>
 
-              {/* 调试面板 */}
-              <div className="live-debug-panel">
-                <div className="live-debug-title">调试面板</div>
-                <div className="live-debug-grid">
-                  <div className="live-debug-item">
-                    <span className="live-debug-label">帧/s</span>
-                    <span className="live-debug-value">{debugStats.framesPerSec}</span>
-                  </div>
-                  <div className="live-debug-item">
-                    <span className="live-debug-label">累计</span>
-                    <span className="live-debug-value">{fmtBytes(debugStats.totalBytes)}</span>
-                  </div>
-                  <div className="live-debug-item">
-                    <span className="live-debug-label">末帧</span>
-                    <span className="live-debug-value">{debugStats.lastSize} B</span>
-                  </div>
-                  <div className="live-debug-item">
-                    <span className="live-debug-label">队列</span>
-                    <span className="live-debug-value">{debugStats.queueDepth} smp</span>
-                  </div>
-                  <div className="live-debug-item">
-                    <span className="live-debug-label">丢帧</span>
-                    <span className={`live-debug-value${debugStats.dropped > 0 ? ' live-debug-warn' : ''}`}>
-                      {debugStats.dropped}
-                    </span>
-                  </div>
-                  <div className="live-debug-item">
-                    <span className="live-debug-label">输入RMS</span>
-                    <span className={`live-debug-value${debugStats.inputRms < 0.001 ? ' live-debug-warn' : ''}`}>
-                      {debugStats.inputRms.toFixed(5)}
-                    </span>
-                  </div>
-                  <div className="live-debug-item">
-                    <span className="live-debug-label">奇数字节帧</span>
-                    <span className={`live-debug-value${debugStats.oddFrames > 0 ? ' live-debug-warn' : ''}`}>
-                      {debugStats.oddFrames}
-                    </span>
-                  </div>
-                  <div className="live-debug-item">
-                    <span className="live-debug-label">非二进制帧</span>
-                    <span className={`live-debug-value${debugStats.nonBinaryFrames > 0 ? ' live-debug-warn' : ''}`}>
-                      {debugStats.nonBinaryFrames}
-                    </span>
-                  </div>
-                </div>
-                <div className="live-debug-frames">
-                  <div className="live-debug-frames-title">最近10帧</div>
-                  {recentFrames.length === 0 ? (
-                    <div className="live-debug-frames-empty">暂无数据</div>
-                  ) : (
-                    recentFrames.map((f, idx) => (
-                      <div key={`${f.ts}-${idx}`} className="live-debug-frame-row">
-                        <span>{new Date(f.ts).toLocaleTimeString('zh-CN', { hour12: false })}</span>
-                        <span>{f.bytes}B</span>
-                        <span>{f.isArrayBuffer ? 'ArrayBuffer' : 'Text/JSON'}</span>
-                        <span>RMS {Number(f.rms || 0).toFixed(5)}</span>
-                      </div>
-                    ))
-                  )}
-                </div>
+              <div className="live-mode-row">
+                <button
+                  className={`live-mode-btn${ambientMode ? ' active' : ''}`}
+                  onClick={() => setAmbientMode(true)}
+                >
+                  氛围模式
+                </button>
+                <button
+                  className={`live-mode-btn${!ambientMode ? ' active' : ''}`}
+                  onClick={() => setAmbientMode(false)}
+                >
+                  详细模式
+                </button>
+                <button
+                  className={`live-mode-btn live-mode-btn--ghost${showDebug ? ' active' : ''}`}
+                  onClick={() => setShowDebug(v => !v)}
+                >
+                  调试
+                </button>
               </div>
 
-              {/* 字幕区 */}
-              <div className="live-subtitles">
-                <h4 className="live-subtitles-title">
-                  实时字幕
-                  {firstCaptionLatency !== null && (
-                    <span className="live-caption-latency">首字延迟 {firstCaptionLatency} ms</span>
-                  )}
-                </h4>
-                <div className="live-subtitles-scroll">
-                  {subtitles.length === 0 && !partialText && (
-                    <div className="live-subtitles-empty">等待语音识别结果...</div>
-                  )}
-                  {subtitles.map(s => (
-                    <div key={s.id} className="live-subtitle-line final">
-                      <span className="live-subtitle-meta">
-                        {fmtTime(s.ts_ms)}{' · '}{s.speaker || '—'}
-                      </span>
-                      <span>{s.text}</span>
-                    </div>
-                  ))}
-                  {partialText && (
-                    <div className="live-subtitle-line partial">{partialText}</div>
-                  )}
-                  <div ref={subtitlesEndRef} />
+              {ambientMode && (
+                <div className="live-ambient" ref={ambientRef}>
+                  <div className="live-ambient-top">Ambient Emotional Flow (Live)</div>
+                  <div className="live-ambient-orb" />
+                  <div className="live-ambient-center">
+                    <div className="live-ambient-line1">Just listening to the rhythm</div>
+                    <div className="live-ambient-line2">of our thoughts</div>
+                  </div>
+                  <div className="live-ambient-subtitles">
+                    {subtitles.slice(-3).map(s => (
+                      <div key={s.id} className="live-ambient-subtitle">
+                        <span className="live-ambient-subtime">{fmtTime(s.ts_ms)}</span>
+                        <span className="live-ambient-subtext">{s.text}</span>
+                      </div>
+                    ))}
+                    {partialText && (
+                      <div className="live-ambient-subtitle live-ambient-subtitle--partial">
+                        <span className="live-ambient-subtime">…</span>
+                        <span className="live-ambient-subtext">{partialText}</span>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {showDebug && (
+                <div className="live-debug-panel">
+                  <div className="live-debug-title">调试面板</div>
+                  <div className="live-debug-grid">
+                    <div className="live-debug-item">
+                      <span className="live-debug-label">帧/s</span>
+                      <span className="live-debug-value">{debugStats.framesPerSec}</span>
+                    </div>
+                    <div className="live-debug-item">
+                      <span className="live-debug-label">累计</span>
+                      <span className="live-debug-value">{fmtBytes(debugStats.totalBytes)}</span>
+                    </div>
+                    <div className="live-debug-item">
+                      <span className="live-debug-label">末帧</span>
+                      <span className="live-debug-value">{debugStats.lastSize} B</span>
+                    </div>
+                    <div className="live-debug-item">
+                      <span className="live-debug-label">队列</span>
+                      <span className="live-debug-value">{debugStats.queueDepth} smp</span>
+                    </div>
+                    <div className="live-debug-item">
+                      <span className="live-debug-label">丢帧</span>
+                      <span className={`live-debug-value${debugStats.dropped > 0 ? ' live-debug-warn' : ''}`}>
+                        {debugStats.dropped}
+                      </span>
+                    </div>
+                    <div className="live-debug-item">
+                      <span className="live-debug-label">输入RMS</span>
+                      <span className={`live-debug-value${debugStats.inputRms < 0.001 ? ' live-debug-warn' : ''}`}>
+                        {debugStats.inputRms.toFixed(5)}
+                      </span>
+                    </div>
+                    <div className="live-debug-item">
+                      <span className="live-debug-label">奇数字节帧</span>
+                      <span className={`live-debug-value${debugStats.oddFrames > 0 ? ' live-debug-warn' : ''}`}>
+                        {debugStats.oddFrames}
+                      </span>
+                    </div>
+                    <div className="live-debug-item">
+                      <span className="live-debug-label">非二进制帧</span>
+                      <span className={`live-debug-value${debugStats.nonBinaryFrames > 0 ? ' live-debug-warn' : ''}`}>
+                        {debugStats.nonBinaryFrames}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="live-debug-frames">
+                    <div className="live-debug-frames-title">最近10帧</div>
+                    {recentFrames.length === 0 ? (
+                      <div className="live-debug-frames-empty">暂无数据</div>
+                    ) : (
+                      recentFrames.map((f, idx) => (
+                        <div key={`${f.ts}-${idx}`} className="live-debug-frame-row">
+                          <span>{new Date(f.ts).toLocaleTimeString('zh-CN', { hour12: false })}</span>
+                          <span>{f.bytes}B</span>
+                          <span>{f.isArrayBuffer ? 'ArrayBuffer' : 'Text/JSON'}</span>
+                          <span>RMS {Number(f.rms || 0).toFixed(5)}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {!ambientMode && (
+                <div className="live-subtitles">
+                  <h4 className="live-subtitles-title">
+                    实时字幕
+                    {firstCaptionLatency !== null && (
+                      <span className="live-caption-latency">首字延迟 {firstCaptionLatency} ms</span>
+                    )}
+                  </h4>
+                  <div className="live-subtitles-scroll">
+                    {subtitles.length === 0 && !partialText && (
+                      <div className="live-subtitles-empty">等待语音识别结果...</div>
+                    )}
+                    {subtitles.map(s => (
+                      <div key={s.id} className="live-subtitle-line final">
+                        <span className="live-subtitle-meta">
+                          {fmtTime(s.ts_ms)}{' · '}{s.speaker || '—'}
+                        </span>
+                        <span>{s.text}</span>
+                      </div>
+                    ))}
+                    {partialText && (
+                      <div className="live-subtitle-line partial">{partialText}</div>
+                    )}
+                    <div ref={subtitlesEndRef} />
+                  </div>
+                </div>
+              )}
 
               {/* 有害告警 */}
               {alerts.length > 0 && (

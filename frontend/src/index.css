@@ -2076,6 +2076,143 @@ body {
   padding: 2px 0;
 }
 
+/* ── Live page: mode toggle row ─────────────────────────────────────────────── */
+.live-mode-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 2px 0 12px;
+  flex-wrap: wrap;
+}
+
+.live-mode-btn {
+  border: 1px solid #1f1f1f;
+  background: #0f0f0f;
+  color: #bdbdbd;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.live-mode-btn:hover {
+  background: #141414;
+}
+
+.live-mode-btn.active {
+  border-color: #2a6b55;
+  background: #0f221a;
+  color: #9dffd2;
+}
+
+.live-mode-btn--ghost {
+  border-color: #1f1f1f;
+  background: transparent;
+  color: #777;
+}
+
+/* ── Live page: ambient view (Stitch-inspired) ─────────────────────────────── */
+.live-ambient {
+  --pulse: 0;
+  position: relative;
+  height: 340px;
+  border-radius: 10px;
+  border: 1px solid #1b1b1b;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 50% 55%, rgba(85, 145, 255, calc(0.18 + var(--pulse) * 0.28)), rgba(0,0,0,0) 55%),
+    radial-gradient(circle at 50% 60%, rgba(255, 180, 70, calc(0.10 + var(--pulse) * 0.12)), rgba(0,0,0,0) 62%),
+    radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0), rgba(0,0,0,0.85) 78%),
+    #050505;
+}
+
+.live-ambient-top {
+  position: absolute;
+  top: 10px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 12px;
+  color: rgba(255,255,255,0.22);
+  letter-spacing: 0.02em;
+}
+
+.live-ambient-orb {
+  position: absolute;
+  left: 50%;
+  top: 52%;
+  width: 78px;
+  height: 78px;
+  transform: translate(-50%, -50%) scale(calc(1 + var(--pulse) * 0.22));
+  border-radius: 999px;
+  background:
+    radial-gradient(circle at 35% 30%, rgba(255,255,255,0.55), rgba(255,255,255,0) 55%),
+    radial-gradient(circle at 55% 70%, rgba(80,140,255,0.55), rgba(80,140,255,0) 62%),
+    rgba(255,255,255,0.06);
+  box-shadow:
+    0 0 26px rgba(85,145,255, calc(0.12 + var(--pulse) * 0.30)),
+    0 0 60px rgba(255,180,70, calc(0.06 + var(--pulse) * 0.10));
+  filter: blur(0.2px);
+}
+
+.live-ambient-center {
+  position: absolute;
+  left: 50%;
+  top: 70%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+  width: min(92%, 520px);
+  color: rgba(255,255,255,0.88);
+}
+
+.live-ambient-line1,
+.live-ambient-line2 {
+  font-size: 14px;
+  line-height: 1.4;
+  text-shadow: 0 1px 10px rgba(0,0,0,0.6);
+}
+
+.live-ambient-line2 {
+  opacity: 0.86;
+}
+
+.live-ambient-subtitles {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.live-ambient-subtitle {
+  display: grid;
+  grid-template-columns: 82px 1fr;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255,255,255,0.08);
+  backdrop-filter: blur(8px);
+}
+
+.live-ambient-subtitle--partial {
+  opacity: 0.75;
+}
+
+.live-ambient-subtime {
+  color: rgba(255,255,255,0.38);
+  font-family: monospace;
+  font-size: 12px;
+}
+
+.live-ambient-subtext {
+  color: rgba(255,255,255,0.92);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
 /* ── Live page: reconnect info ───────────────────────────────────────────────── */
 .live-reconnect-info {
   font-size: 12px;

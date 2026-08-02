@@ -21,6 +21,7 @@ import json
 import hmac
 import hashlib
 import base64
+import os
 import time
 import struct
 import math
@@ -240,11 +241,14 @@ async def run_test(appid, secret_id, secret_key, wav_path):
 
 def main():
     parser = argparse.ArgumentParser(description="Direct Tencent Realtime ASR test")
-    parser.add_argument("--appid", default="1314143047")
-    parser.add_argument("--secret-id", default="REDACTED_TENCENT_SECRET_ID")
-    parser.add_argument("--secret-key", default="REDACTED_TENCENT_SECRET_KEY")
+    parser.add_argument("--appid", default=os.environ.get("TENCENT_APPID", ""))
+    parser.add_argument("--secret-id", default=os.environ.get("TENCENT_SECRET_ID", ""))
+    parser.add_argument("--secret-key", default=os.environ.get("TENCENT_SECRET_KEY", ""))
     parser.add_argument("--wav", default="", help="Path to WAV file (16kHz mono preferred)")
     args = parser.parse_args()
+
+    if not args.appid or not args.secret_id or not args.secret_key:
+        parser.error("--appid/--secret-id/--secret-key are required (or set TENCENT_APPID/TENCENT_SECRET_ID/TENCENT_SECRET_KEY env vars)")
 
     result = asyncio.run(run_test(args.appid, args.secret_id, args.secret_key, args.wav))
     sys.exit(0 if result else 1)

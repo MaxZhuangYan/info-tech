@@ -16,9 +16,10 @@ class Settings(BaseSettings):
     ws_port: int = 8000
 
     # Tencent Cloud ASR
-    tencent_appid: str = "1314143047"  # 实时语音识别需要的 APPID
-    tencent_secret_id: str = "REDACTED_TENCENT_SECRET_ID"
-    tencent_secret_key: str = "REDACTED_TENCENT_SECRET_KEY"
+    # Set these in .env — do not hardcode real credentials here
+    tencent_appid: Optional[str] = None
+    tencent_secret_id: Optional[str] = None
+    tencent_secret_key: Optional[str] = None
     tencent_asr_region: str = "ap-guangzhou"
 
     # Tencent Cloud COS (对象存储)
@@ -40,7 +41,8 @@ class Settings(BaseSettings):
         return self.public_base_url
 
     # OpenRouter (LLM for harmful content analysis)
-    openrouter_api_key: str = "REDACTED_OPENROUTER_KEY"
+    # Set in .env — do not hardcode real credentials here
+    openrouter_api_key: Optional[str] = None
     openrouter_model: str = "google/gemma-3-27b-it"
 
     # JWT Authentication

@@ -18,7 +18,7 @@ NC='\033[0m' # No Color
 # 配置
 SERVER="play.devc.me"
 USER="zhuang"
-PASSWORD="REDACTED_SSH_PASSWORD_2"
+: "${PASSWORD:?Set PASSWORD env var before running this script}"
 REMOTE_DIR="/home/zhuang/info-tech/backend"
 
 echo -e "${BLUE}========================================${NC}"

@@ -6,7 +6,6 @@
 
 SERVER="play.devc.me"
 USER="zhuang"
-PASSWORD="REDACTED_SSH_PASSWORD_2"
 
 echo "🚀 开始部署..."
 

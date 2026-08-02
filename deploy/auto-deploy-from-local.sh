@@ -13,9 +13,13 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
-SERVER_IP="47.236.106.225"
-SERVER_USER="root"
-SERVER_PASSWORD="REDACTED_SERVER_PASSWORD"
+SERVER_IP="${SERVER_IP:-47.236.106.225}"
+SERVER_USER="${SERVER_USER:-root}"
+: "${SERVER_PASSWORD:?Set SERVER_PASSWORD env var before running this script}"
+: "${TENCENT_SECRET_ID:?Set TENCENT_SECRET_ID env var before running this script}"
+: "${TENCENT_SECRET_KEY:?Set TENCENT_SECRET_KEY env var before running this script}"
+: "${OPENROUTER_API_KEY:?Set OPENROUTER_API_KEY env var before running this script}"
+: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD env var before running this script}"
 
 echo -e "${BLUE}========================================${NC}"
 echo -e "${BLUE}家庭情绪系统 - 一键自动部署${NC}"
@@ -55,33 +59,33 @@ echo -e "${GREEN}✅ 项目已配置${NC}"
 # Step 4: 配置环境变量
 echo -e "${YELLOW}[4/8] 配置环境变量...${NC}"
 sshpass -p "$SERVER_PASSWORD" ssh -o StrictHostKeyChecking=no \
-    ${SERVER_USER}@${SERVER_IP} << 'ENDSSH'
+    ${SERVER_USER}@${SERVER_IP} << ENDSSH
 cd /opt/info-tech/deploy
 
 # 生成 JWT Secret
-JWT_SECRET=$(openssl rand -base64 32)
+JWT_SECRET=\$(openssl rand -base64 32)
 
 # 创建 .env 文件
 cat > .env << 'EOF'
 # Tencent Cloud COS
-COS_SECRET_ID=REDACTED_TENCENT_SECRET_ID
-COS_SECRET_KEY=REDACTED_TENCENT_SECRET_KEY
+COS_SECRET_ID=${TENCENT_SECRET_ID}
+COS_SECRET_KEY=${TENCENT_SECRET_KEY}
 COS_BUCKET=info-tech-test-1314143047
 COS_REGION=ap-guangzhou
 
 # Tencent Cloud ASR
-TENCENT_SECRET_ID=REDACTED_TENCENT_SECRET_ID
-TENCENT_SECRET_KEY=REDACTED_TENCENT_SECRET_KEY
+TENCENT_SECRET_ID=${TENCENT_SECRET_ID}
+TENCENT_SECRET_KEY=${TENCENT_SECRET_KEY}
 TENCENT_ASR_REGION=ap-guangzhou
 
 # OpenRouter API
-OPENROUTER_API_KEY=REDACTED_OPENROUTER_KEY
-OPENROUTER_MODEL=google/gemma-2-27b-it
+OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+OPENROUTER_MODEL=google/gemma-3-27b-it
 
 # JWT Authentication
 EOF
 
-echo "JWT_SECRET=${JWT_SECRET}" >> .env
+echo "JWT_SECRET=\${JWT_SECRET}" >> .env
 
 cat >> .env << 'EOF'
 JWT_ALGORITHM=HS256
@@ -172,7 +176,7 @@ ENDSSH
 # Step 8: 创建管理员账户
 echo -e "${YELLOW}[8/8] 创建管理员账户...${NC}"
 sshpass -p "$SERVER_PASSWORD" ssh -o StrictHostKeyChecking=no \
-    ${SERVER_USER}@${SERVER_IP} << 'ENDSSH'
+    ${SERVER_USER}@${SERVER_IP} << ENDSSH
 cd /opt/info-tech/deploy
 
 # 创建默认管理员
@@ -187,13 +191,12 @@ with Session(engine) as db:
     if not existing:
         admin = User(
             username='admin',
-            hashed_password=get_password_hash('REDACTED_ADMIN_PASSWORD')
+            hashed_password=get_password_hash('${ADMIN_PASSWORD}')
         )
         db.add(admin)
         db.commit()
         print('✅ 管理员账户已创建')
         print('   用户名: admin')
-        print('   密码: REDACTED_ADMIN_PASSWORD')
     else:
         print('✅ 管理员账户已存在')
 "
@@ -211,7 +214,7 @@ echo -e "  ${GREEN}➜ http://${SERVER_IP}${NC}"
 echo ""
 echo -e "${BLUE}管理员账户：${NC}"
 echo -e "  ${YELLOW}用户名: admin${NC}"
-echo -e "  ${YELLOW}密码: REDACTED_ADMIN_PASSWORD${NC}"
+echo -e "  ${YELLOW}密码: (你在 ADMIN_PASSWORD 中设置的值)${NC}"
 echo ""
 echo -e "${YELLOW}常用命令（SSH 到服务器后）：${NC}"
 echo -e "  ${BLUE}cd /opt/info-tech/deploy${NC}"

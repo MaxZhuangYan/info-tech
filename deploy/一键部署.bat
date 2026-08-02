@@ -8,9 +8,13 @@ echo.
 set SERVER_IP=47.236.106.225
 set SERVER_USER=root
 
+if "%TENCENT_SECRET_ID%"=="" (echo 错误：请先设置 TENCENT_SECRET_ID 环境变量 & exit /b 1)
+if "%TENCENT_SECRET_KEY%"=="" (echo 错误：请先设置 TENCENT_SECRET_KEY 环境变量 & exit /b 1)
+if "%OPENROUTER_API_KEY%"=="" (echo 错误：请先设置 OPENROUTER_API_KEY 环境变量 & exit /b 1)
+if "%ADMIN_PASSWORD%"=="" (echo 错误：请先设置 ADMIN_PASSWORD 环境变量 & exit /b 1)
+
 echo [1/4] 正在连接服务器...
 echo 提示：请在弹出的 SSH 窗口中输入服务器密码
-echo 密码：REDACTED_SERVER_PASSWORD
 echo.
 
 echo [2/4] 创建部署脚本...
@@ -36,15 +40,15 @@ echo echo "配置环境变量..."
 echo JWT_SECRET=$(openssl rand -base64 32^)
 echo.
 echo cat ^> .env ^<^< 'ENVEOF'
-echo COS_SECRET_ID=REDACTED_TENCENT_SECRET_ID
-echo COS_SECRET_KEY=REDACTED_TENCENT_SECRET_KEY
+echo COS_SECRET_ID=%TENCENT_SECRET_ID%
+echo COS_SECRET_KEY=%TENCENT_SECRET_KEY%
 echo COS_BUCKET=info-tech-test-1314143047
 echo COS_REGION=ap-guangzhou
-echo TENCENT_SECRET_ID=REDACTED_TENCENT_SECRET_ID
-echo TENCENT_SECRET_KEY=REDACTED_TENCENT_SECRET_KEY
+echo TENCENT_SECRET_ID=%TENCENT_SECRET_ID%
+echo TENCENT_SECRET_KEY=%TENCENT_SECRET_KEY%
 echo TENCENT_ASR_REGION=ap-guangzhou
-echo OPENROUTER_API_KEY=REDACTED_OPENROUTER_KEY
-echo OPENROUTER_MODEL=google/gemma-2-27b-it
+echo OPENROUTER_API_KEY=%OPENROUTER_API_KEY%
+echo OPENROUTER_MODEL=google/gemma-3-27b-it
 echo DATABASE_URL=sqlite:///./data/family.db
 echo APP_NAME=Family Emotion System
 echo DEBUG=false
@@ -66,7 +70,7 @@ ssh %SERVER_USER%@%SERVER_IP% "bash /tmp/deploy-script.sh"
 
 echo.
 echo [4/4] 创建管理员账户...
-ssh %SERVER_USER%@%SERVER_IP% "cd /opt/info-tech/deploy && docker compose exec -T backend python simple_create_admin.py admin REDACTED_ADMIN_PASSWORD"
+ssh %SERVER_USER%@%SERVER_IP% "cd /opt/info-tech/deploy && docker compose exec -T backend python simple_create_admin.py admin %ADMIN_PASSWORD%"
 
 echo.
 echo ========================================
@@ -76,6 +80,6 @@ echo.
 echo 访问地址：https://%SERVER_IP%
 echo 管理员账户：
 echo   用户名: admin
-echo   密码: REDACTED_ADMIN_PASSWORD
+echo   密码: (你在 ADMIN_PASSWORD 环境变量中设置的值)
 echo.
 pause

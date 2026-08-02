@@ -52,6 +52,7 @@ server_password.md
 apikey.md
 deploy/.env
 tools/config.json
+.claude/settings.local.json
 
 # Large / temp files
 *.tar.gz
